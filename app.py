@@ -249,6 +249,8 @@ st.title("Career Command Center")
 st.caption("Discover, prepare and track. Review every opportunity before applying.")
 if "notice" in st.session_state:
     st.success(st.session_state.pop("notice"))
+if "autofill_notes" in st.session_state:
+    st.text_area("Auto-fill notes", st.session_state.pop("autofill_notes"), height=150)
 
 counts = Counter(job["status"] for job in all_jobs)
 # History keeps a job counted after its status moves on.
@@ -431,10 +433,12 @@ with review_tab:
                     disabled=not web_url(selected["job_url"]),
                 ):
                     try:
-                        with st.spinner("Preparing the resume and filling the form..."):
+                        with st.spinner("Filling the form. When you have reviewed it, close Chrome..."):
                             # Keep a PDF you may already have reviewed.
                             path = str(pdf_path) if pdf_path.is_file() else create_resume(selected)
-                            launch_autofill(selected["job_url"], cover_note, path)
+                            st.session_state["autofill_notes"] = launch_autofill(
+                                selected["job_url"], cover_note, path
+                            )
                             if selected["status"] in ("NEW", "READY_TO_SUBMIT"):
                                 db.record_application(job_id, "AUTO_FILLED", notes=path)
                     except Exception as exc:

@@ -5,6 +5,7 @@ import mimetypes
 import os
 import smtplib
 import ssl
+import subprocess
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
@@ -149,55 +150,42 @@ def send_recruiter_email(
         smtp.send_message(message)
 
 
-async def run_browser_autofill(
-    job_url: str,
-    cover_note: str,
-    resume_path: str | Path = Path(__file__).with_name("resume.pdf"),
-) -> None:
-    """Fill a job application in Chrome and stop before final submission."""
-    from browser_use import Agent, Browser, BrowserConfig
-    from langchain_google_genai import ChatGoogleGenerativeAI
-
-    profile_path = Path(__file__).with_name("profile.json")
-    with profile_path.open(encoding="utf-8") as profile_file:
-        profile = json.load(profile_file)
-
-    profile_dir = Path(__file__).with_name("chrome_profile").resolve()
-    profile_dir.mkdir(exist_ok=True)
-    resume = Path(resume_path).resolve()
-    if not resume.is_file():
-        raise FileNotFoundError(f"Resume file not found: {resume}")
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        raise ValueError("Missing GEMINI_API_KEY in .env.")
-
-    browser = Browser(
-        config=BrowserConfig(
-            headless=False,
-            extra_chromium_args=[f"--user-data-dir={profile_dir}"],
-        )
-    )
-    llm = ChatGoogleGenerativeAI(model="gemini-3.5-flash-lite", api_key=api_key)
-    task = f"""
-Navigate to {job_url}.
-Click an Apply button if you are on a job description page.
-Fill standard application fields using ONLY this candidate profile:
-{json.dumps(profile, ensure_ascii=False)}
-Upload this resume file: {resume}
-Paste this into any cover letter or additional information field:
-{cover_note}
-Stop immediately before clicking the final Submit button so the user can review and submit manually.
-"""
-    agent = Agent(task=task, llm=llm, browser=browser)
-    await agent.run()
-
-
 def launch_autofill(
     job_url: str,
     cover_note: str,
     resume_path: str | Path = Path(__file__).with_name("resume.pdf"),
-) -> None:
-    """Launch the visible Chrome auto-fill workflow."""
-    import asyncio
+) -> str:
+    """Fill the form in Chrome and return the agent's notes.
 
-    asyncio.run(run_browser_autofill(job_url, cover_note, resume_path))
+    Blocks until you close Chrome. Never submits the application.
+    """
+    root = Path(__file__).resolve().parent
+    python = root / "venv-autofill" / (
+        "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    )
+    if not python.is_file():
+        raise RuntimeError(
+            "Auto-fill is not set up yet. See AUTOFILL_SETUP.md in the project folder."
+        )
+    job = {
+        "job_url": job_url,
+        "cover_note": cover_note,
+        "resume_path": str(Path(resume_path).resolve()),
+    }
+    result = subprocess.run(
+        [str(python), str(root / "autofill_agent.py")],
+        input=json.dumps(job),
+        stdout=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},
+        timeout=3600,
+    )
+    for line in reversed(result.stdout.splitlines()):
+        if line.startswith("AUTOFILL_RESULT:"):
+            outcome = json.loads(line.removeprefix("AUTOFILL_RESULT:"))
+            if not outcome["ok"]:
+                raise RuntimeError(outcome["summary"])
+            return outcome["summary"]
+    raise RuntimeError("Auto-fill stopped without a result. Check the terminal window.")
