@@ -1,0 +1,11 @@
+.env
+venv/
+__pycache__/
+*.py[cod]
+.vs/
+.vscode/
+jobs.db
+resumes/
+chrome_profile/
+resume.docx
+profile.json
