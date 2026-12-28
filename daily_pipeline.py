@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import sys
+import time
 from datetime import date, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -33,6 +34,9 @@ DISCOVERY_MIN_SCORE = 65
 QUEUE_MIN_SCORE = 80
 QUEUE_LIMIT = 5
 MODEL = "gemini-3.5-flash-lite"
+# The free tier allows 15 requests a minute; 5 seconds apart is at most 12.
+GEMINI_MIN_INTERVAL = 5.0
+GEMINI_RETRIES = 3
 PROFILE_PATH = ROOT / "profile.json"
 REPORTS_DIR = ROOT / "reports"
 LOG_DIR = ROOT / "logs"
@@ -81,6 +85,35 @@ def _setup_logging() -> None:
         handlers=handlers,
         force=True,
     )
+
+
+def _pace_gemini() -> None:
+    """Space out every Gemini call in this process and wait out per-minute limits.
+
+    search_and_score.py and tailor_resume.py make their own calls, so the SDK
+    method is wrapped once here instead of editing each caller.
+    """
+    from google.genai import errors, models
+
+    original = models.Models.generate_content
+    last_call: float | None = None
+
+    def paced(self, *args, **kwargs):
+        nonlocal last_call
+        for attempt in range(GEMINI_RETRIES + 1):
+            if last_call is not None:
+                time.sleep(max(0.0, last_call + GEMINI_MIN_INTERVAL - time.monotonic()))
+            last_call = time.monotonic()
+            try:
+                return original(self, *args, **kwargs)
+            except errors.APIError as exc:
+                # A used-up daily quota will not recover by waiting a minute.
+                if exc.code != 429 or "PerDay" in str(exc) or attempt == GEMINI_RETRIES:
+                    raise
+                logger.warning("Gemini rate limit reached; retrying in 60 seconds")
+                time.sleep(60)
+
+    models.Models.generate_content = paced
 
 
 def _load_profile() -> dict[str, Any]:
@@ -356,6 +389,7 @@ def main() -> int:
     """Run the pipeline; return 1 if any step failed so the scheduler shows it."""
     _setup_logging()
     logger.info("Daily pipeline started")
+    _pace_gemini()
     problems: list[str] = []
 
     new_saved = None
