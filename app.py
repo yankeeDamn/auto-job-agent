@@ -97,7 +97,7 @@ with st.sidebar:
     if st.session_state.get("search_message"):
         st.success(st.session_state["search_message"])
     status_filter = st.selectbox(
-        "Filter by status", ["ALL", "NEW", "APPLIED", "EMAILED", "SKIPPED"]
+        "Filter by status", ["ALL", "NEW", "READY_TO_SUBMIT", "AUTO_FILLED", "APPLIED", "EMAILED", "SKIPPED"]
     )
 
 jobs = [
