@@ -1,9 +1,17 @@
-"""Local Streamlit dashboard for finding and tracking job opportunities."""
+"""Local Streamlit command center for finding, preparing and tracking applications."""
 
+import html
 import json
+import os
+import re
+import subprocess
+import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
+import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
 
@@ -16,16 +24,51 @@ from apply_and_email import (
     launch_autofill,
 )
 from search_and_score import run_discovery, search_jobs
-from tailor_resume import generate_tailored_resume
 
 
 ROOT = Path(__file__).resolve().parent
 PROFILE_PATH = ROOT / "profile.json"
 RESUME_PATH = ROOT / "resume.docx"
+RESUMES_DIR = ROOT / "resumes"
+REPORTS_DIR = ROOT / "reports"
+PIPELINE_PATH = ROOT / "daily_pipeline.py"
+
+STATUSES = ["NEW", "READY_TO_SUBMIT", "AUTO_FILLED", "APPLIED", "EMAILED", "SKIPPED"]
+STATUS_COLORS = {
+    "NEW": "#2563eb",
+    "READY_TO_SUBMIT": "#7c3aed",
+    "AUTO_FILLED": "#0891b2",
+    "APPLIED": "#16a34a",
+    "EMAILED": "#db2777",
+    "SKIPPED": "#64748b",
+}
+SOURCES = {"linkedin": "LinkedIn", "naukri": "Naukri", "indeed": "Indeed", "ats": "ATS"}
 
 load_dotenv(ROOT / ".env")
-st.set_page_config(page_title="Job Search Assistant", page_icon="🔎", layout="wide")
+st.set_page_config(page_title="Career Command Center", page_icon="🎯", layout="wide")
 db.initialize_db()
+
+st.markdown(
+    """
+<style>
+.block-container {padding-top: 2.2rem; max-width: 1500px;}
+[data-testid="stSidebar"] {min-width: 270px; max-width: 300px;}
+[data-testid="stMetric"] {
+    border: 1px solid rgba(128,128,128,.22); border-radius: 14px;
+    padding: 14px 18px; box-shadow: 0 1px 3px rgba(15,23,42,.06);
+}
+[data-testid="stExpander"] details {border-radius: 12px;}
+.stButton button, .stDownloadButton button {border-radius: 10px;}
+.pill {
+    display: inline-block; padding: 3px 11px; margin: 0 6px 8px 0; border-radius: 999px;
+    font-size: .78rem; font-weight: 600; border: 1px solid currentColor;
+}
+.job-title {font-size: 1.35rem; font-weight: 700; margin-bottom: 2px;}
+.job-meta {opacity: .7; margin-bottom: 10px;}
+</style>
+""",
+    unsafe_allow_html=True,
+)
 
 
 def load_profile() -> dict[str, Any]:
@@ -41,248 +84,573 @@ def load_profile() -> dict[str, Any]:
     return profile
 
 
-profile = load_profile()
-st.title("Job Search Assistant")
-st.caption("Discover and rank listings. Review every opportunity before applying.")
+def save_profile(data: dict[str, Any]) -> None:
+    """Replace profile.json in one step, keeping the previous copy in backups/."""
+    if PROFILE_PATH.is_file():
+        backups = PROFILE_PATH.parent / "backups"
+        backups.mkdir(exist_ok=True)
+        (backups / ".gitignore").write_text("*\n", encoding="utf-8")
+        (backups / "profile.json").write_bytes(PROFILE_PATH.read_bytes())
+    temporary = PROFILE_PATH.with_suffix(".tmp")
+    temporary.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    temporary.replace(PROFILE_PATH)
 
-if not RESUME_PATH.is_file():
-    st.info("Add your resume as `resume.docx` in this folder.")
 
-if "notice" in st.session_state:
-    st.success(st.session_state.pop("notice"))
+def resume_file(job: dict[str, Any]) -> Path:
+    """Mirror the file name that tailor_resume.generate_tailored_resume uses."""
+    slug = re.sub(r"[^a-zA-Z0-9]+", "_", f"{job['company'] or ''}_{job['id']}").strip("_")
+    return RESUMES_DIR / f"{slug}.pdf"
 
-with st.sidebar:
-    st.header("Search")
-    min_score = st.slider("Minimum Gemini match score", 50, 95, 75)
-    st.caption(
-        "Gemini discovery sends your profile and job descriptions to Google, "
-        "and searches job boards and DuckDuckGo."
+
+def create_resume(job: dict[str, Any]) -> str:
+    # daily_pipeline's loader also works around the fpdf2 multi_cell crash.
+    from daily_pipeline import _load_resume_generator
+
+    generate = _load_resume_generator()
+    # tailor_resume reads the profile at import; use the latest saved copy.
+    sys.modules["tailor_resume"].PROFILE = load_profile()
+    return generate(
+        job["id"],
+        job["title"],
+        job["company"] or "",
+        job.get("description") or job.get("reasoning") or "",
     )
-    if st.button("Search new jobs with Gemini", type="primary", use_container_width=True):
+
+
+def score_color(score: int) -> str:
+    if score >= 80:
+        return "#16a34a"
+    return "#d97706" if score >= 65 else "#64748b"
+
+
+def score_dot(score: int) -> str:
+    if score >= 80:
+        return "🟢"
+    return "🟡" if score >= 65 else "⚪"
+
+
+def pill(text: str, color: str) -> str:
+    return f'<span class="pill" style="color:{color}">{html.escape(text)}</span>'
+
+
+def web_url(url: str | None) -> str | None:
+    return url if url and urlsplit(url).scheme in ("http", "https") else None
+
+
+def flash(message: str) -> None:
+    """Show a success message after the page reloads with fresh data."""
+    st.session_state["notice"] = message
+    st.rerun()
+
+
+def set_status(job: dict[str, Any], status: str, message: str) -> None:
+    try:
+        db.record_application(job["id"], status)
+    except Exception as exc:
+        st.error(f"Could not update the job: {exc}")
+    else:
+        flash(message)
+
+
+def run_daily_pipeline() -> None:
+    # A separate process keeps the pipeline's logging and rate limiting isolated.
+    result = subprocess.run(
+        [sys.executable, str(PIPELINE_PATH)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        timeout=3600,
+    )
+    if result.returncode:
+        tail = "\n".join((result.stderr or result.stdout).splitlines()[-15:])
+        raise RuntimeError(f"The pipeline reported problems:\n\n```\n{tail}\n```")
+
+
+profile = load_profile()
+all_jobs = db.list_jobs()
+activity = db.list_applications()
+
+# ---------------------------------------------------------------- Sidebar
+with st.sidebar:
+    st.header("🎯 Command Center")
+    st.subheader("Search new jobs")
+    min_score = st.slider("Minimum Gemini match score", 50, 95, 75)
+    if st.button(
+        "Search new jobs with Gemini",
+        type="primary",
+        width="stretch",
+        help="Sends your profile and job descriptions to Google, and searches "
+        "job boards and DuckDuckGo.",
+    ):
         try:
             with st.spinner("Searching and evaluating jobs..."):
                 count = run_discovery(min_score=min_score)
-            st.session_state["notice"] = f"Added {count} new matching jobs."
-            st.rerun()
         except Exception as exc:
             st.error(f"Discovery failed: {exc}")
+        else:
+            flash(f"Added {count} new matching jobs.")
+
+    st.subheader("Filters")
+    status_filter = st.selectbox("Filter by status", ["ALL", *STATUSES])
+    source_filter = st.multiselect(
+        "Source", list(SOURCES), format_func=SOURCES.get, placeholder="All sources"
+    )
 
     st.divider()
-    st.subheader("Keyword search")
-    search_term = st.text_input(
-        "Job title or keywords",
-        value=(profile.get("preferred_titles") or [""])[0],
-        placeholder="e.g. Data Analyst",
-    )
-    location = st.text_input("Location", value=str(profile.get("location") or ""))
-    remote_only = st.checkbox(
-        "Remote only", value=str(profile.get("remote_preference", "")).casefold() == "remote"
-    )
-    results_wanted = st.number_input("Maximum results", min_value=1, max_value=100, value=25)
-    if st.button("Search jobs", use_container_width=True):
-        try:
-            found = search_jobs(
-                search_term,
-                location,
-                profile,
-                results_wanted=int(results_wanted),
-                is_remote=remote_only,
-            )
-            saved = db.save_jobs(found)
-            st.session_state["search_message"] = (
-                f"Found {len(found)} listings; saved or refreshed {saved}."
-            )
-        except Exception as exc:
-            st.error(f"Job search failed: {exc}")
-    if st.session_state.get("search_message"):
-        st.success(st.session_state["search_message"])
-    status_filter = st.selectbox(
-        "Filter by status", ["ALL", "NEW", "READY_TO_SUBMIT", "AUTO_FILLED", "APPLIED", "EMAILED", "SKIPPED"]
-    )
-
-jobs = [
-    job for job in db.list_jobs()
-    if status_filter == "ALL" or job["status"] == status_filter
-]
-st.subheader("Matching opportunities")
-st.write(f"Showing **{len(jobs)}** job(s).")
-if not jobs:
-    st.write("No listings match this filter. Run a search or change the filter.")
-else:
-    st.dataframe(
-        [
-            {
-                "Match": f"{job['score']}%",
-                "Title": job["title"],
-                "Company": job["company"],
-                "Location": job["location"],
-                "Board": job["site"],
-                "Posted": job["date_posted"],
-                "Status": job["status"],
-            }
-            for job in jobs
-        ],
-        use_container_width=True,
-        hide_index=True,
-    )
-    labels = {
-        f"{job['title']} — {job['company'] or 'Unknown company'} "
-        f"({job['score']}%) · {str(job['id'])[:8]}": job
-        for job in jobs
-    }
-    selected_label = st.selectbox("Review a listing", list(labels))
-    selected = labels[selected_label]
-    if selected.get("job_url"):
-        st.markdown(f"[Open listing]({selected['job_url']})")
-    if selected.get("reasoning"):
-        st.write(f"**Why it matches:** {selected['reasoning']}")
-    with st.expander("Job description"):
-        st.write(selected.get("description") or "No description was returned.")
-
-    st.subheader("Application tracking and outreach")
-    applied_col, skip_col = st.columns(2)
-    with applied_col:
-        st.write("Apply on the job site and submit the application yourself.")
-        if st.button("Mark as applied"):
-            db.record_application(selected["id"], "applied")
-            st.session_state["notice"] = "Application recorded."
-            st.rerun()
-    with skip_col:
-        if st.button("Skip job"):
-            db.record_application(selected["id"], "skipped")
-            st.session_state["notice"] = "Job marked as skipped."
-            st.rerun()
-
-    if selected.get("job_url") and st.button(
-        "Auto-Fill Application (Chrome)", key=f"autofill_{selected['id']}"
+    if st.button(
+        "▶ Run Daily Pipeline",
+        width="stretch",
+        help="Discovers jobs, builds resumes, writes today's report and emails it. "
+        "Takes several minutes and uses your Gemini allowance.",
     ):
         try:
-            with st.spinner("Generating tailored PDF and opening Chrome..."):
-                resume_path = generate_tailored_resume(
-                    selected["id"],
-                    selected["title"],
-                    selected["company"],
-                    selected.get("reasoning") or "",
-                )
-                launch_autofill(
-                    selected["job_url"],
-                    selected.get("cover_note") or "",
-                    resume_path,
-                )
-            st.info("Form opened in Chrome. Review everything and click Submit manually.")
+            with st.spinner("Running the daily pipeline. This can take 15 minutes..."):
+                run_daily_pipeline()
         except Exception as exc:
-            st.error(f"Could not start Chrome auto-fill: {exc}")
-
-    st.write("Review the recipient and message. Email is sent only after confirmation.")
-    st.caption(
-        "Gmail attaches resume.docx. Configured SMTP preserves the existing "
-        "no-attachment email option."
-    )
-    subject, default_body = build_email_draft(selected, profile)
-    subject_key = f"draft_subject_{selected['id']}"
-    body_key = f"draft_body_{selected['id']}"
-    confirm_key = f"confirm_email_{selected['id']}"
-    pending_key = f"generated_email_{selected['id']}"
-    st.session_state.setdefault(
-        subject_key, selected.get("recruiter_email_subject") or subject
-    )
-    st.session_state.setdefault(
-        body_key, selected.get("recruiter_email_body") or default_body
-    )
-    if pending_key in st.session_state:
-        generated_subject, generated_body = st.session_state.pop(pending_key)
-        st.session_state[subject_key] = generated_subject
-        st.session_state[body_key] = generated_body
-        st.session_state[confirm_key] = False
-    with st.form(f"outreach_form_{selected['id']}"):
-        cover_note = st.text_area(
-            "Cover note for manual applications",
-            value=selected.get("cover_note") or "",
-        )
-        recipient = st.text_input(
-            "Recruiter email", value=selected.get("recruiter_email") or ""
-        )
-        email_subject = st.text_input("Subject", key=subject_key)
-        email_body = st.text_area("Message", key=body_key, height=180)
-        st.caption(
-            "Generating a draft sends your skills, experience, education, current title, "
-            "and job details to Google; it replaces the subject and message."
-        )
-        generate_clicked = st.form_submit_button("Generate draft with Gemini")
-        email_method = st.radio(
-            "Delivery method",
-            ["Gmail (attach resume.docx)", "Configured SMTP (no attachment)"],
-        )
-        confirm_send = st.checkbox(
-            "I reviewed the recipient, message, and attachment.", key=confirm_key
-        )
-        save_clicked = st.form_submit_button("Save draft")
-        send_clicked = st.form_submit_button("Send outreach email")
-    if generate_clicked:
-        try:
-            with st.spinner("Generating draft..."):
-                st.session_state[pending_key] = generate_email_draft(selected, profile)
-            st.rerun()
-        except Exception as exc:
-            st.error(f"Could not generate email draft: {exc}")
-    if save_clicked or send_clicked:
-        if send_clicked and not confirm_send:
-            st.error("Confirm that you reviewed the email before sending.")
+            st.error(f"Daily pipeline: {exc}")
         else:
-            try:
-                db.save_job_draft(
-                    selected["id"], cover_note, recipient.strip(), email_subject, email_body
-                )
-            except Exception as exc:
-                st.error(f"Could not save draft; no email was sent: {exc}")
-            else:
-                if save_clicked:
-                    st.success("Draft saved.")
-                else:
-                    try:
-                        if email_method == "Gmail (attach resume.docx)":
-                            send_recruiter_email(
-                                recipient, email_subject, email_body, RESUME_PATH
-                            )
-                        else:
-                            send_email(recipient, email_subject, email_body)
-                    except Exception as exc:
-                        st.error(f"Email could not be sent: {exc}")
-                    else:
-                        try:
-                            db.record_application(
-                                selected["id"],
-                                "emailed",
-                                notes=email_subject,
-                                email_to=recipient.strip(),
-                                email_subject=email_subject,
-                                email_body=email_body,
-                            )
-                        except Exception as exc:
-                            st.error(
-                                "Email was sent, but activity could not be recorded. "
-                                f"Do not resend without checking: {exc}"
-                            )
-                        else:
-                            st.session_state["notice"] = "Email sent and activity recorded."
-                            st.rerun()
+            flash("Daily pipeline finished. See the Daily Reports tab.")
 
-with st.expander("Recent activity"):
-    activity = db.list_applications()
-    if activity:
-        st.dataframe(
+    with st.expander("Keyword search (no Gemini)"):
+        search_term = st.text_input(
+            "Job title or keywords",
+            value=(profile.get("preferred_titles") or [""])[0],
+            placeholder="e.g. Data Analyst",
+        )
+        location = st.text_input("Location", value=str(profile.get("location") or ""))
+        remote_only = st.checkbox(
+            "Remote only",
+            value=str(profile.get("remote_preference", "")).casefold() == "remote",
+        )
+        results_wanted = st.number_input(
+            "Maximum results", min_value=1, max_value=100, value=25
+        )
+        if st.button("Search jobs", width="stretch"):
+            try:
+                with st.spinner("Searching job boards..."):
+                    found = search_jobs(
+                        search_term,
+                        location,
+                        profile,
+                        results_wanted=int(results_wanted),
+                        is_remote=remote_only,
+                    )
+                    saved = db.save_jobs(found)
+            except Exception as exc:
+                st.error(f"Job search failed: {exc}")
+            else:
+                flash(f"Found {len(found)} listings; saved or refreshed {saved}.")
+
+# ---------------------------------------------------------------- Header
+st.title("Career Command Center")
+st.caption("Discover, prepare and track. Review every opportunity before applying.")
+if "notice" in st.session_state:
+    st.success(st.session_state.pop("notice"))
+
+counts = Counter(job["status"] for job in all_jobs)
+# History keeps a job counted after its status moves on.
+ever = {
+    status: {item["job_id"] for item in activity if item["status"] == status}
+    | {job["id"] for job in all_jobs if job["status"] == status}
+    for status in ("APPLIED", "EMAILED")
+}
+metrics = [
+    ("Total Tracked", len(all_jobs)),
+    ("New Matches", counts["NEW"]),
+    ("Ready to Submit", counts["READY_TO_SUBMIT"] + counts["AUTO_FILLED"]),
+    ("Applied", len(ever["APPLIED"])),
+    ("Recruiter Emailed", len(ever["EMAILED"])),
+]
+for column, (label, value) in zip(st.columns(len(metrics)), metrics):
+    column.metric(label, value)
+
+jobs = [
+    job for job in all_jobs
+    if (status_filter == "ALL" or job["status"] == status_filter)
+    and (not source_filter or str(job["site"]).casefold() in source_filter)
+]
+jobs_by_id = {job["id"]: job for job in jobs}
+
+pipeline_tab, review_tab, reports_tab, profile_tab = st.tabs(
+    ["📋 Pipeline & Jobs", "✍️ Review & Apply", "📈 Daily Reports & Prep", "👤 Career Profile"]
+)
+
+# ---------------------------------------------------------------- Tab 1
+with pipeline_tab:
+    st.write(f"Showing **{len(jobs)}** job(s).")
+    if not jobs:
+        st.info("No listings match these filters. Run a search or change the filters.")
+    else:
+        st.caption("Tick a row, then open **Review & Apply**. 🟢 80%+  🟡 65–79%  ⚪ below 65%")
+        table = pd.DataFrame(
             [
                 {
-                    "Date": item["created_at"],
-                    "Status": item["status"],
-                    "Job": f"{item['title']} — {item['company']}",
-                    "Recipient": item["email_to"],
-                    "Notes": item["notes"],
+                    "Fit": score_dot(job["score"] or 0),
+                    "Match": job["score"] or 0,
+                    "Status": job["status"],
+                    "Title": job["title"],
+                    "Company": job["company"],
+                    "Location": job["location"],
+                    "Source": SOURCES.get(str(job["site"]).casefold(), job["site"]),
+                    "Listing": web_url(job["job_url"]),
+                    "Added": str(job["created_at"])[:10],
                 }
-                for item in activity
-            ],
-            use_container_width=True,
-            hide_index=True,
+                for job in jobs
+            ]
         )
+        styled = table.style.map(
+            lambda status: (
+                f"color: {STATUS_COLORS.get(status, '#64748b')}; font-weight: 700; "
+                f"background-color: {STATUS_COLORS.get(status, '#64748b')}1f"
+            ),
+            subset=["Status"],
+        )
+        event = st.dataframe(
+            styled,
+            width="stretch",
+            height=min(620, 38 + 35 * len(jobs)),
+            hide_index=True,
+            on_select="rerun",
+            selection_mode="single-row",
+            key="job_table",
+            column_config={
+                "Fit": st.column_config.TextColumn(width=40),
+                "Match": st.column_config.ProgressColumn(
+                    "Match %", min_value=0, max_value=100, format="%d%%", width="small"
+                ),
+                "Status": st.column_config.TextColumn(width=160),
+                "Title": st.column_config.TextColumn(width="medium"),
+                "Listing": st.column_config.LinkColumn(display_text="Open ↗", width="small"),
+            },
+        )
+        rows = event.selection.rows
+        picked = jobs[rows[0]]["id"] if rows and rows[0] < len(jobs) else None
+        # Apply a table click once, so the review dropdown can still override it.
+        if picked is not None and picked != st.session_state.get("table_pick"):
+            st.session_state["selected_job_id"] = picked
+        st.session_state["table_pick"] = picked
+
+    with st.expander("Recent activity"):
+        if activity:
+            st.dataframe(
+                [
+                    {
+                        "Date (UTC)": item["created_at"],
+                        "Status": item["status"],
+                        "Job": f"{item['title']} — {item['company']}",
+                        "Recipient": item["email_to"],
+                        "Notes": item["notes"],
+                    }
+                    for item in activity
+                ],
+                width="stretch",
+                hide_index=True,
+            )
+        else:
+            st.write("No applications or outreach recorded yet.")
+
+# ---------------------------------------------------------------- Tab 2
+with review_tab:
+    if not jobs:
+        st.info("No job to review with the current filters.")
     else:
-        st.write("No applications or outreach recorded yet.")
+        if st.session_state.get("selected_job_id") not in jobs_by_id:
+            st.session_state.pop("selected_job_id", None)
+        job_id = st.selectbox(
+            "Review a listing",
+            list(jobs_by_id),
+            format_func=lambda key: (
+                f"{score_dot(jobs_by_id[key]['score'] or 0)} {jobs_by_id[key]['title']} — "
+                f"{jobs_by_id[key]['company'] or 'Unknown company'} "
+                f"({jobs_by_id[key]['score']}%) · #{key}"
+            ),
+            key="selected_job_id",
+        )
+        selected = jobs_by_id[job_id]
+        pdf_path = resume_file(selected)
+        left, right = st.columns([1, 1], gap="large")
+
+        with left, st.container(border=True):
+            score = selected["score"] or 0
+            st.markdown(
+                f'<div class="job-title">{html.escape(selected["title"] or "")}</div>'
+                f'<div class="job-meta">{html.escape(selected["company"] or "Unknown company")}'
+                f' · {html.escape(selected["location"] or "Location not listed")}</div>'
+                + pill(f"{score}% match", score_color(score))
+                + pill(selected["status"], STATUS_COLORS.get(selected["status"], "#64748b")),
+                unsafe_allow_html=True,
+            )
+            if web_url(selected["job_url"]):
+                st.link_button("Open listing ↗", selected["job_url"])
+            if selected.get("reasoning"):
+                st.markdown("**Why it matches**")
+                st.write(selected["reasoning"])
+            with st.expander("Job description"):
+                st.write(selected.get("description") or "No description was returned.")
+
+        with right:
+            with st.container(border=True):
+                st.markdown("**Application kit**")
+                cover_note = st.text_area(
+                    "Cover note for manual applications",
+                    value=selected.get("cover_note") or "",
+                    key=f"cover_{job_id}",
+                    height=130,
+                )
+                if pdf_path.is_file():
+                    st.caption(f"Tailored resume ready: resumes/{pdf_path.name}")
+                    st.download_button(
+                        "⬇ Preview tailored PDF",
+                        data=pdf_path.read_bytes(),
+                        file_name=pdf_path.name,
+                        mime="application/pdf",
+                        key=f"download_{job_id}",
+                        width="stretch",
+                    )
+                else:
+                    st.caption("No tailored resume yet for this job.")
+                if st.button(
+                    "Regenerate resume PDF" if pdf_path.is_file() else "Generate resume PDF",
+                    key=f"resume_{job_id}",
+                    width="stretch",
+                ):
+                    try:
+                        with st.spinner("Writing your tailored resume..."):
+                            create_resume(selected)
+                    except Exception as exc:
+                        st.error(f"Could not generate the resume: {exc}")
+                    else:
+                        flash("Resume generated. Read it before you submit.")
+                if st.button(
+                    "Auto-Fill Application (Chrome)",
+                    key=f"autofill_{job_id}",
+                    width="stretch",
+                    disabled=not web_url(selected["job_url"]),
+                ):
+                    try:
+                        with st.spinner("Preparing the resume and filling the form..."):
+                            # Keep a PDF you may already have reviewed.
+                            path = str(pdf_path) if pdf_path.is_file() else create_resume(selected)
+                            launch_autofill(selected["job_url"], cover_note, path)
+                            if selected["status"] in ("NEW", "READY_TO_SUBMIT"):
+                                db.record_application(job_id, "AUTO_FILLED", notes=path)
+                    except Exception as exc:
+                        st.error(f"Could not start Chrome auto-fill: {exc}")
+                    else:
+                        flash("Auto-fill finished. Check the form; submitting is up to you.")
+
+                applied_col, skip_col = st.columns(2)
+                if applied_col.button("✅ Mark as applied", width="stretch"):
+                    set_status(selected, "APPLIED", "Application recorded.")
+                if skip_col.button("Skip job", width="stretch"):
+                    set_status(selected, "SKIPPED", "Job marked as skipped.")
+
+            with st.container(border=True):
+                st.markdown("**Recruiter outreach**")
+                subject, default_body = build_email_draft(selected, profile)
+                subject_key = f"draft_subject_{job_id}"
+                body_key = f"draft_body_{job_id}"
+                confirm_key = f"confirm_email_{job_id}"
+                pending_key = f"generated_email_{job_id}"
+                st.session_state.setdefault(
+                    subject_key, selected.get("recruiter_email_subject") or subject
+                )
+                st.session_state.setdefault(
+                    body_key, selected.get("recruiter_email_body") or default_body
+                )
+                if pending_key in st.session_state:
+                    generated_subject, generated_body = st.session_state.pop(pending_key)
+                    st.session_state[subject_key] = generated_subject
+                    st.session_state[body_key] = generated_body
+                    st.session_state[confirm_key] = False
+                recipient = st.text_input(
+                    "Recruiter email",
+                    value=selected.get("recruiter_email") or "",
+                    key=f"recipient_{job_id}",
+                    help="Addresses found by search may be wrong. Verify before sending.",
+                )
+                email_subject = st.text_input("Subject", key=subject_key)
+                email_body = st.text_area("Message", key=body_key, height=200)
+                generate_clicked = st.button(
+                    "Generate draft with Gemini",
+                    help="Sends your skills, experience, education, current title and the "
+                    "job details to Google, and replaces the subject and message.",
+                )
+                email_method = st.radio(
+                    "Delivery method",
+                    ["Gmail (attach resume.docx)", "Configured SMTP (no attachment)"],
+                )
+                if not RESUME_PATH.is_file():
+                    st.caption("Gmail delivery needs `resume.docx` in the project folder.")
+                confirm_send = st.checkbox(
+                    "I reviewed the recipient, message, and attachment.", key=confirm_key
+                )
+                save_col, send_col = st.columns(2)
+                save_clicked = save_col.button("Save draft", width="stretch")
+                send_clicked = send_col.button("Send Email", type="primary", width="stretch")
+
+                if generate_clicked:
+                    try:
+                        with st.spinner("Generating draft..."):
+                            st.session_state[pending_key] = generate_email_draft(
+                                selected, profile
+                            )
+                    except Exception as exc:
+                        st.error(f"Could not generate email draft: {exc}")
+                    else:
+                        st.rerun()
+                if save_clicked or send_clicked:
+                    if send_clicked and not confirm_send:
+                        st.error("Confirm that you reviewed the email before sending.")
+                    else:
+                        try:
+                            db.save_job_draft(
+                                job_id, cover_note, recipient.strip(), email_subject, email_body
+                            )
+                        except Exception as exc:
+                            st.error(f"Could not save draft; no email was sent: {exc}")
+                        else:
+                            if save_clicked:
+                                st.success("Draft saved.")
+                            else:
+                                try:
+                                    with st.spinner("Sending email..."):
+                                        if email_method == "Gmail (attach resume.docx)":
+                                            send_recruiter_email(
+                                                recipient, email_subject, email_body, RESUME_PATH
+                                            )
+                                        else:
+                                            send_email(recipient, email_subject, email_body)
+                                except Exception as exc:
+                                    st.error(f"Email could not be sent: {exc}")
+                                else:
+                                    try:
+                                        db.record_application(
+                                            job_id,
+                                            "emailed",
+                                            notes=email_subject,
+                                            email_to=recipient.strip(),
+                                            email_subject=email_subject,
+                                            email_body=email_body,
+                                        )
+                                    except Exception as exc:
+                                        st.error(
+                                            "Email was sent, but activity could not be "
+                                            f"recorded. Do not resend without checking: {exc}"
+                                        )
+                                    else:
+                                        flash("Email sent and activity recorded.")
+
+# ---------------------------------------------------------------- Tab 3
+with reports_tab:
+    reports = sorted(REPORTS_DIR.glob("daily_report_*.md"), reverse=True)
+    if not reports:
+        st.info("No reports yet. Use **Run Daily Pipeline** in the sidebar.")
+    else:
+        report = st.selectbox(
+            "Report date",
+            reports,
+            format_func=lambda path: path.stem.removeprefix("daily_report_"),
+        )
+        try:
+            content = report.read_text(encoding="utf-8")
+        except OSError as exc:
+            st.error(f"Could not read the report: {exc}")
+        else:
+            st.download_button(
+                "⬇ Download report", content, file_name=report.name, mime="text/markdown"
+            )
+            with st.container(border=True):
+                st.markdown(content)
+
+# ---------------------------------------------------------------- Tab 4
+TEXT_FIELDS = {
+    "name": "Name",
+    "email": "Email",
+    "phone": "Phone",
+    "location": "Current location",
+    "current_title": "Current title",
+    "current_company": "Current company",
+    "experience_years": "Years of experience",
+    "education": "Education",
+    "linkedin": "LinkedIn",
+    "github": "GitHub",
+    "remote_preference": "Remote preference",
+    "notice_period": "Notice period",
+    "current_ctc": "Current CTC",
+    "expected_ctc": "Expected CTC",
+}
+LIST_FIELDS = {
+    "preferred_titles": "Target roles",
+    "skills": "Skills",
+    "preferred_locations": "Preferred locations",
+}
+
+
+def is_simple_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+with profile_tab:
+    if not profile:
+        st.warning("Fix profile.json on disk first, so that saving cannot overwrite it.")
+    else:
+        st.caption(
+            "Everything saved here is part of your profile, which job discovery, resume "
+            "generation and auto-fill send to Google's Gemini. That includes CTC and "
+            "notice period."
+        )
+        with st.form("profile_form"):
+            entered: dict[str, str] = {}
+            columns = st.columns(2)
+            editable = [
+                key for key in TEXT_FIELDS
+                if isinstance(profile.get(key, ""), (str, int, float))
+                and not isinstance(profile.get(key), bool)
+            ]
+            for index, key in enumerate(editable):
+                entered[key] = columns[index % 2].text_input(
+                    TEXT_FIELDS[key], value=str(profile.get(key, "")), key=f"profile_{key}"
+                )
+            lists: dict[str, str] = {}
+            for column, (key, label) in zip(st.columns(3), LIST_FIELDS.items()):
+                if is_simple_list(profile.get(key, [])):
+                    lists[key] = column.text_area(
+                        f"{label} (one per line)",
+                        value="\n".join(profile.get(key, [])),
+                        key=f"profile_{key}",
+                        height=220,
+                    )
+            st.caption(
+                "Gemini discovery searches a fixed list of terms in India; editing target "
+                "roles or preferred locations does not change that list."
+            )
+            submitted = st.form_submit_button("Save Profile", type="primary")
+
+        if submitted:
+            updated = dict(profile)
+            try:
+                for key, text in entered.items():
+                    old = profile.get(key, "")
+                    if text == str(old):
+                        continue
+                    # Keep numbers as numbers.
+                    updated[key] = type(old)(text) if isinstance(old, (int, float)) else text
+                for key, text in lists.items():
+                    values = [line.strip() for line in text.splitlines() if line.strip()]
+                    if key in profile or values:
+                        updated[key] = values
+                with st.spinner("Saving profile..."):
+                    save_profile(updated)
+            except ValueError:
+                st.error("Years of experience and other numeric fields must be numbers.")
+            except OSError as exc:
+                st.error(f"Could not save profile.json: {exc}")
+            else:
+                flash("Profile saved. The previous version is in backups/.")
+
+        with st.expander("All profile data (read only)"):
+            st.json(profile)

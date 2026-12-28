@@ -80,11 +80,11 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(db.list_jobs()[0]["cover_note"], "Edited cover note")
                 self.assertEqual(db.list_jobs()[0]["recruiter_email_body"], "Edited message")
 
-                next(button for button in app.button if button.label == "Send outreach email").click().run()
+                next(button for button in app.button if button.label == "Send Email").click().run()
                 send.assert_not_called()
                 self.assertTrue(any("Confirm" in error.value for error in app.error))
                 next(box for box in app.checkbox if box.label.startswith("I reviewed")).check()
-                next(button for button in app.button if button.label == "Send outreach email").click().run()
+                next(button for button in app.button if button.label == "Send Email").click().run()
                 send.assert_called_once()
                 self.assertFalse(app.exception)
                 job = db.list_jobs()[0]
