@@ -39,18 +39,27 @@ PIPELINE_PATH = ROOT / "daily_pipeline.py"
 TAB_TODAY = "⚡ Today"
 TAB_PIPELINE = "📋 All Jobs"
 TAB_REVIEW = "✍️ Review & Apply"
+TAB_TRACKER = "🎯 Tracker"
 TAB_REPORTS = "📈 Daily Reports & Prep"
 TAB_PROFILE = "👤 Career Profile"
 PREPARE_MIN_SCORE = 80
 RECENT_DAYS = 3
 DAILY_EMAIL_LIMIT = 10
-STATUSES = ["NEW", "READY_TO_SUBMIT", "AUTO_FILLED", "APPLIED", "EMAILED", "SKIPPED"]
+FOLLOW_UP_DAYS = 7
+STATUSES = [
+    "NEW", "READY_TO_SUBMIT", "AUTO_FILLED", "APPLIED", "EMAILED",
+    "INTERVIEW", "OFFER", "REJECTED", "SKIPPED",
+]
+OUTCOMES = ["INTERVIEW", "OFFER", "REJECTED"]
 STATUS_COLORS = {
     "NEW": "#2563eb",
     "READY_TO_SUBMIT": "#7c3aed",
     "AUTO_FILLED": "#0891b2",
     "APPLIED": "#16a34a",
     "EMAILED": "#db2777",
+    "INTERVIEW": "#d97706",
+    "OFFER": "#059669",
+    "REJECTED": "#dc2626",
     "SKIPPED": "#64748b",
 }
 SOURCES = {"linkedin": "LinkedIn", "naukri": "Naukri", "indeed": "Indeed", "ats": "ATS"}
@@ -373,6 +382,107 @@ def today_card(job: dict[str, Any], history: list[dict[str, Any]]) -> None:
             )
 
 
+def move_stage(job_id: int, status: str, message: str) -> None:
+    try:
+        db.record_application(job_id, status)
+    except Exception as exc:
+        st.session_state["failure"] = f"Could not update the job: {exc}"
+    else:
+        st.session_state["notice"] = message
+
+
+def followed_up(job_id: int) -> None:
+    try:
+        db.add_activity(job_id, "FOLLOWED_UP")
+    except Exception as exc:
+        st.session_state["failure"] = f"Could not record the follow-up: {exc}"
+    else:
+        st.session_state["notice"] = f"Noted. I will remind you again in {FOLLOW_UP_DAYS} days."
+
+
+def follow_up_message(job: dict[str, Any]) -> str:
+    name = str(profile.get("name") or "").strip()
+    company = job["company"] or "your company"
+    return (
+        f"Hello,\n\nI recently applied for the {job['title']} role at {company} and "
+        "wanted to check on the status of my application. I remain very interested and "
+        "would be glad to share anything else that helps.\n\n"
+        f"Thank you,\n{name}"
+    )
+
+
+def tracked_applications(
+    jobs: list[dict[str, Any]], history: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Jobs you have applied to or emailed about, with days since the last step."""
+    contact = {"APPLIED", "EMAILED", *OUTCOMES}
+    tracked = []
+    for job in jobs:
+        events = [item for item in history if item["job_id"] == job["id"]]
+        applied = any(item["status"] in contact for item in events)
+        if job["status"] == "SKIPPED" or not (applied or job["status"] in contact):
+            continue
+        # Timestamps share one format, so the largest string is the latest.
+        latest = max((item["created_at"] for item in events), default=job["created_at"])
+        quiet = age_in_days(latest) or 0
+        due = job["status"] in ("APPLIED", "EMAILED") and quiet >= FOLLOW_UP_DAYS
+        tracked.append({**job, "quiet_days": quiet, "follow_up_due": due, "latest": latest})
+    # Follow-ups first, then the most recent activity.
+    tracked.sort(key=lambda job: job["latest"], reverse=True)
+    tracked.sort(key=lambda job: not job["follow_up_due"])
+    return tracked
+
+
+def tracker_card(job: dict[str, Any]) -> None:
+    job_id, status = job["id"], job["status"]
+    quiet = job["quiet_days"]
+    since = "updated today" if quiet == 0 else f"no change for {quiet}d"
+    with st.container(border=True):
+        st.markdown(
+            f'<div class="job-title">{html.escape(job["title"] or "")}</div>'
+            f'<div class="job-meta">{html.escape(job["company"] or "Unknown company")}'
+            f" · {since}</div>"
+            + pill(status, STATUS_COLORS.get(status, "#64748b"))
+            + (pill("Follow up now", STATUS_COLORS["REJECTED"]) if job["follow_up_due"] else ""),
+            unsafe_allow_html=True,
+        )
+        columns = st.columns(4)
+        if web_url(job["job_url"]):
+            columns[0].link_button("Listing ↗", job["job_url"], width="stretch")
+        if status in OUTCOMES:
+            columns[1].button(
+                "Undo: back to Applied", key=f"track_undo_{job_id}", width="stretch",
+                on_click=move_stage, args=(job_id, "APPLIED", "Moved back to Applied."),
+            )
+        if status != "OFFER":
+            target = "OFFER" if status == "INTERVIEW" else "INTERVIEW"
+            columns[2].button(
+                "Got an offer" if target == "OFFER" else "Got an interview",
+                key=f"track_next_{job_id}", type="primary", width="stretch",
+                on_click=move_stage, args=(job_id, target, f"Marked as {target.lower()}."),
+            )
+        if status != "REJECTED":
+            columns[3].button(
+                "Rejected", key=f"track_reject_{job_id}", width="stretch",
+                on_click=move_stage, args=(job_id, "REJECTED", "Marked as rejected."),
+            )
+        if job["follow_up_due"]:
+            with st.expander("Follow-up message"):
+                st.caption("Copy it with the icon at the top right, then send it yourself.")
+                st.code(follow_up_message(job), language=None, wrap_lines=True)
+                st.button(
+                    "I followed up", key=f"track_followed_{job_id}",
+                    on_click=followed_up, args=(job_id,),
+                )
+
+
+def csv_safe(value: Any) -> Any:
+    """Stop spreadsheet programs from running scraped text as a formula."""
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + value
+    return value
+
+
 def run_daily_pipeline() -> None:
     # A separate process keeps the pipeline's logging and rate limiting isolated.
     result = subprocess.run(
@@ -502,13 +612,23 @@ jobs = [
 ]
 jobs_by_id = {job["id"]: job for job in jobs}
 
-today_tab, pipeline_tab, review_tab, reports_tab, profile_tab = st.tabs(
-    [TAB_TODAY, TAB_PIPELINE, TAB_REVIEW, TAB_REPORTS, TAB_PROFILE], key="tabs", on_change=reset_table
+today_tab, pipeline_tab, review_tab, tracker_tab, reports_tab, profile_tab = st.tabs(
+    [TAB_TODAY, TAB_PIPELINE, TAB_REVIEW, TAB_TRACKER, TAB_REPORTS, TAB_PROFILE],
+    key="tabs",
+    on_change=reset_table,
 )
 
 # ---------------------------------------------------------------- Tab 1
 with today_tab:
     st.markdown("Press the button, check each card below, then apply and email.")
+    if profile and not profile.get("experience"):
+        st.warning(
+            "Your profile has no work history, so new resumes will not list your past "
+            "roles. Add it with merge_profile.py before preparing applications."
+        )
+    due = sum(job["follow_up_due"] for job in tracked_applications(all_jobs, activity))
+    if due:
+        st.info(f"{due} application(s) are waiting for a follow-up. Open the Tracker tab.")
     run_column, limit_column = st.columns([3, 1], vertical_alignment="bottom")
     limit = limit_column.number_input("How many to prepare", 1, 10, 5)
     if run_column.button(
@@ -539,8 +659,18 @@ with today_tab:
         today_card(job, activity)
 
 with pipeline_tab:
-    st.write(f"Showing **{len(jobs)}** job(s).")
-    if not jobs:
+    search_column, score_column = st.columns([3, 2])
+    query = search_column.text_input(
+        "Search title, company or location", key="table_search"
+    ).strip().casefold()
+    lowest = score_column.slider("Lowest match %", 0, 100, 0, 5, key="table_score")
+    shown = [
+        job for job in jobs
+        if (job["score"] or 0) >= lowest
+        and query in f"{job['title']} {job['company']} {job['location']}".casefold()
+    ]
+    st.write(f"Showing **{len(shown)}** job(s).")
+    if not shown:
         st.info("No listings match these filters. Run a search or change the filters.")
     else:
         st.caption("Click any job to review and apply. 🟢 80%+  🟡 65–79%  ⚪ below 65%")
@@ -557,7 +687,7 @@ with pipeline_tab:
                     "Listing": web_url(job["job_url"]),
                     "Added": str(job["created_at"])[:10],
                 }
-                for job in jobs
+                for job in shown
             ]
         )
         styled = table.style.map(
@@ -570,9 +700,9 @@ with pipeline_tab:
         st.dataframe(
             styled,
             width="stretch",
-            height=min(620, 38 + 35 * len(jobs)),
+            height=min(620, 38 + 35 * len(shown)),
             hide_index=True,
-            on_select=partial(on_table_select, [job["id"] for job in jobs]),
+            on_select=partial(on_table_select, [job["id"] for job in shown]),
             selection_mode=["single-row", "single-cell"],
             key=f"job_table_{st.session_state.get('table_number', 0)}",
             column_config={
@@ -584,6 +714,15 @@ with pipeline_tab:
                 "Title": st.column_config.TextColumn(width="medium"),
                 "Listing": st.column_config.LinkColumn(display_text="Open ↗", width="small"),
             },
+        )
+
+    if shown:
+        st.download_button(
+            "⬇ Download this list (CSV)",
+            data=table.drop(columns=["Fit"]).map(csv_safe).to_csv(index=False).encode("utf-8-sig"),
+            file_name="jobs.csv",
+            mime="text/csv",
+            on_click="ignore",
         )
 
     with st.expander("Recent activity"):
@@ -809,7 +948,28 @@ with review_tab:
                                     else:
                                         flash("Email sent and activity recorded.")
 
-# ---------------------------------------------------------------- Tab 3
+# ---------------------------------------------------------------- Tracker
+with tracker_tab:
+    tracked = tracked_applications(all_jobs, activity)
+
+    def reached(*stages: str) -> int:
+        return sum(
+            job["status"] in stages
+            or any(i["job_id"] == job["id"] and i["status"] in stages for i in activity)
+            for job in tracked
+        )
+
+    columns = st.columns(4)
+    columns[0].metric("Applied or contacted", len(tracked))
+    columns[1].metric("Follow-ups due", sum(job["follow_up_due"] for job in tracked))
+    columns[2].metric("Reached interview", reached("INTERVIEW", "OFFER"))
+    columns[3].metric("Offers", reached("OFFER"))
+    if not tracked:
+        st.info("Nothing to track yet. Jobs appear here once you apply or email a recruiter.")
+    for job in tracked:
+        tracker_card(job)
+
+# ---------------------------------------------------------------- Reports
 with reports_tab:
     reports = sorted(REPORTS_DIR.glob("daily_report_*.md"), reverse=True)
     if not reports:
@@ -852,6 +1012,7 @@ LIST_FIELDS = {
     "preferred_titles": "Target roles",
     "skills": "Skills",
     "preferred_locations": "Preferred locations",
+    "certifications": "Certifications",
 }
 
 
@@ -880,8 +1041,15 @@ with profile_tab:
                 entered[key] = columns[index % 2].text_input(
                     TEXT_FIELDS[key], value=str(profile.get(key, "")), key=f"profile_{key}"
                 )
+            if isinstance(profile.get("summary", ""), str):
+                entered["summary"] = st.text_area(
+                    "Professional summary (printed on your resume as written)",
+                    value=profile.get("summary", ""),
+                    key="profile_summary",
+                    height=130,
+                )
             lists: dict[str, str] = {}
-            for column, (key, label) in zip(st.columns(3), LIST_FIELDS.items()):
+            for column, (key, label) in zip(st.columns(len(LIST_FIELDS)), LIST_FIELDS.items()):
                 if is_simple_list(profile.get(key, [])):
                     lists[key] = column.text_area(
                         f"{label} (one per line)",
@@ -916,6 +1084,19 @@ with profile_tab:
                 st.error(f"Could not save profile.json: {exc}")
             else:
                 flash("Profile saved. The previous version is in backups/.")
+
+        roles = profile.get("experience")
+        if isinstance(roles, list) and roles:
+            st.subheader("Work history")
+            for role in roles:
+                if not isinstance(role, dict):
+                    continue
+                heading = " · ".join(
+                    str(role[key]) for key in ("title", "company", "dates") if role.get(key)
+                )
+                with st.expander(heading or "Role"):
+                    for bullet in role.get("bullets") or []:
+                        st.text(f"• {bullet}")
 
         with st.expander("All profile data (read only)"):
             st.json(profile)
