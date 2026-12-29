@@ -47,7 +47,7 @@ class DiscoveryTests(unittest.TestCase):
                 patch.object(search_and_score, "init_db", lambda: db.init_db(database)),
                 patch.object(search_and_score, "get_conn", lambda: db.get_conn(database)),
                 patch("jobspy.scrape_jobs", return_value=rows),
-                patch("duckduckgo_search.DDGS") as ddgs,
+                patch("ddgs.DDGS") as ddgs,
                 patch("google.genai.Client", return_value=client),
             ):
                 ddgs.return_value.__enter__.return_value.text.return_value = []
@@ -89,7 +89,7 @@ class DiscoveryTests(unittest.TestCase):
                 patch.object(search_and_score, "init_db", lambda: db.init_db(database)),
                 patch.object(search_and_score, "get_conn", lambda: db.get_conn(database)),
                 patch("jobspy.scrape_jobs", return_value=pd.DataFrame()),
-                patch("duckduckgo_search.DDGS") as ddgs,
+                patch("ddgs.DDGS") as ddgs,
                 patch("google.genai.Client", return_value=client),
             ):
                 ddgs.return_value.__enter__.return_value.text.return_value = results

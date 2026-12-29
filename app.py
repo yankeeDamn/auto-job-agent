@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -16,6 +17,7 @@ import streamlit as st
 from dotenv import load_dotenv
 
 import db
+from autofill_agent import allowed_hosts
 from apply_and_email import (
     build_email_draft,
     generate_email_draft,
@@ -33,6 +35,10 @@ RESUMES_DIR = ROOT / "resumes"
 REPORTS_DIR = ROOT / "reports"
 PIPELINE_PATH = ROOT / "daily_pipeline.py"
 
+TAB_PIPELINE = "📋 Pipeline & Jobs"
+TAB_REVIEW = "✍️ Review & Apply"
+TAB_REPORTS = "📈 Daily Reports & Prep"
+TAB_PROFILE = "👤 Career Profile"
 STATUSES = ["NEW", "READY_TO_SUBMIT", "AUTO_FILLED", "APPLIED", "EMAILED", "SKIPPED"]
 STATUS_COLORS = {
     "NEW": "#2563eb",
@@ -52,7 +58,7 @@ st.markdown(
     """
 <style>
 .block-container {padding-top: 2.2rem; max-width: 1500px;}
-[data-testid="stSidebar"] {min-width: 270px; max-width: 300px;}
+[data-testid="stSidebar"][aria-expanded="true"] {min-width: 270px; max-width: 300px;}
 [data-testid="stMetric"] {
     border: 1px solid rgba(128,128,128,.22); border-radius: 14px;
     padding: 14px 18px; box-shadow: 0 1px 3px rgba(15,23,42,.06);
@@ -152,6 +158,79 @@ def set_status(job: dict[str, Any], status: str, message: str) -> None:
         flash(message)
 
 
+def reset_table() -> None:
+    """Give the job table a new key; a re-shown table can ignore its first click."""
+    st.session_state["table_number"] = st.session_state.get("table_number", 0) + 1
+
+
+def open_review(job_id: int) -> None:
+    """Show one job in the Review & Apply tab (runs as a widget callback)."""
+    st.session_state["selected_job_id"] = job_id
+    st.session_state["tabs"] = TAB_REVIEW
+    reset_table()
+
+
+def on_table_select(job_ids: list[int]) -> None:
+    """Open the job whose row or cell was clicked."""
+    number = st.session_state.get("table_number", 0)
+    selection = st.session_state[f"job_table_{number}"]["selection"]
+    cells = selection.get("cells") or []
+    if selection.get("rows"):
+        row = selection["rows"][0]
+    elif cells and cells[0][1] != "Listing":  # a link click only opens the link
+        row = cells[0][0]
+    else:
+        return
+    if row < len(job_ids):
+        open_review(job_ids[row])
+
+
+def mark_applied(job_id: int) -> None:
+    try:
+        db.record_application(job_id, "APPLIED")
+    except Exception as exc:
+        st.session_state["failure"] = f"Could not update the job: {exc}"
+    else:
+        st.session_state["notice"] = "Application recorded."
+
+
+def ready_queue(ready: list[dict[str, Any]]) -> None:
+    """List the jobs waiting for you to submit, with the actions for each."""
+    st.subheader(f"🚀 Ready to submit ({len(ready)})")
+    st.caption("Open the listing, attach the PDF, submit on the job site, then mark it.")
+    for job in ready:
+        job_id, pdf_path = job["id"], resume_file(job)
+        with st.container(border=True):
+            st.markdown(
+                f"**{html.escape(job['title'] or '')}** · "
+                f"{html.escape(job['company'] or 'Unknown company')} · {job['score']}%",
+                unsafe_allow_html=True,
+            )
+            listing, resume, review, done = st.columns(4)
+            if web_url(job["job_url"]):
+                listing.link_button("1. Open listing ↗", job["job_url"], width="stretch")
+            if pdf_path.is_file():
+                resume.download_button(
+                    "2. Download resume",
+                    data=pdf_path.read_bytes(),
+                    file_name=pdf_path.name,
+                    mime="application/pdf",
+                    key=f"queue_pdf_{job_id}",
+                    on_click="ignore",
+                    width="stretch",
+                )
+            else:
+                resume.caption("No PDF yet. Generate it under Review.")
+            review.button(
+                "Review details", key=f"queue_review_{job_id}",
+                on_click=open_review, args=(job_id,), width="stretch",
+            )
+            done.button(
+                "3. I submitted it", key=f"queue_done_{job_id}", type="primary",
+                on_click=mark_applied, args=(job_id,), width="stretch",
+            )
+
+
 def run_daily_pipeline() -> None:
     # A separate process keeps the pipeline's logging and rate limiting isolated.
     result = subprocess.run(
@@ -230,6 +309,9 @@ with st.sidebar:
         )
         if st.button("Search jobs", width="stretch"):
             try:
+                # Without this, Indeed searches the USA for Indian locations.
+                if "india" in location.casefold():
+                    os.environ.setdefault("COUNTRY_INDEED", "India")
                 with st.spinner("Searching job boards..."):
                     found = search_jobs(
                         search_term,
@@ -249,6 +331,8 @@ st.title("Career Command Center")
 st.caption("Discover, prepare and track. Review every opportunity before applying.")
 if "notice" in st.session_state:
     st.success(st.session_state.pop("notice"))
+if "failure" in st.session_state:
+    st.error(st.session_state.pop("failure"))
 if "autofill_notes" in st.session_state:
     st.text_area("Auto-fill notes", st.session_state.pop("autofill_notes"), height=150)
 
@@ -277,16 +361,19 @@ jobs = [
 jobs_by_id = {job["id"]: job for job in jobs}
 
 pipeline_tab, review_tab, reports_tab, profile_tab = st.tabs(
-    ["📋 Pipeline & Jobs", "✍️ Review & Apply", "📈 Daily Reports & Prep", "👤 Career Profile"]
+    [TAB_PIPELINE, TAB_REVIEW, TAB_REPORTS, TAB_PROFILE], key="tabs", on_change=reset_table
 )
 
 # ---------------------------------------------------------------- Tab 1
 with pipeline_tab:
+    ready = [job for job in jobs if job["status"] in ("READY_TO_SUBMIT", "AUTO_FILLED")]
+    if ready:
+        ready_queue(ready)
     st.write(f"Showing **{len(jobs)}** job(s).")
     if not jobs:
         st.info("No listings match these filters. Run a search or change the filters.")
     else:
-        st.caption("Tick a row, then open **Review & Apply**. 🟢 80%+  🟡 65–79%  ⚪ below 65%")
+        st.caption("Click any job to review and apply. 🟢 80%+  🟡 65–79%  ⚪ below 65%")
         table = pd.DataFrame(
             [
                 {
@@ -310,14 +397,14 @@ with pipeline_tab:
             ),
             subset=["Status"],
         )
-        event = st.dataframe(
+        st.dataframe(
             styled,
             width="stretch",
             height=min(620, 38 + 35 * len(jobs)),
             hide_index=True,
-            on_select="rerun",
-            selection_mode="single-row",
-            key="job_table",
+            on_select=partial(on_table_select, [job["id"] for job in jobs]),
+            selection_mode=["single-row", "single-cell"],
+            key=f"job_table_{st.session_state.get('table_number', 0)}",
             column_config={
                 "Fit": st.column_config.TextColumn(width=40),
                 "Match": st.column_config.ProgressColumn(
@@ -328,12 +415,6 @@ with pipeline_tab:
                 "Listing": st.column_config.LinkColumn(display_text="Open ↗", width="small"),
             },
         )
-        rows = event.selection.rows
-        picked = jobs[rows[0]]["id"] if rows and rows[0] < len(jobs) else None
-        # Apply a table click once, so the review dropdown can still override it.
-        if picked is not None and picked != st.session_state.get("table_pick"):
-            st.session_state["selected_job_id"] = picked
-        st.session_state["table_pick"] = picked
 
     with st.expander("Recent activity"):
         if activity:
@@ -426,11 +507,18 @@ with review_tab:
                         st.error(f"Could not generate the resume: {exc}")
                     else:
                         flash("Resume generated. Read it before you submit.")
+                try:
+                    allowed_hosts(selected["job_url"] or "")
+                    unsupported = ""
+                except ValueError as exc:
+                    unsupported = str(exc)
+                if unsupported:
+                    st.caption(unsupported)
                 if st.button(
                     "Auto-Fill Application (Chrome)",
                     key=f"autofill_{job_id}",
                     width="stretch",
-                    disabled=not web_url(selected["job_url"]),
+                    disabled=bool(unsupported),
                 ):
                     try:
                         with st.spinner("Filling the form. When you have reviewed it, close Chrome..."):
@@ -483,12 +571,15 @@ with review_tab:
                     help="Sends your skills, experience, education, current title and the "
                     "job details to Google, and replaces the subject and message.",
                 )
+                attachment = pdf_path if pdf_path.is_file() else RESUME_PATH
                 email_method = st.radio(
                     "Delivery method",
-                    ["Gmail (attach resume.docx)", "Configured SMTP (no attachment)"],
+                    ["Gmail (attach resume)", "Configured SMTP (no attachment)"],
                 )
-                if not RESUME_PATH.is_file():
-                    st.caption("Gmail delivery needs `resume.docx` in the project folder.")
+                if attachment.is_file():
+                    st.caption(f"Gmail will attach {attachment.name}")
+                else:
+                    st.caption("Gmail needs a resume: generate the PDF or add resume.docx.")
                 confirm_send = st.checkbox(
                     "I reviewed the recipient, message, and attachment.", key=confirm_key
                 )
@@ -522,9 +613,9 @@ with review_tab:
                             else:
                                 try:
                                     with st.spinner("Sending email..."):
-                                        if email_method == "Gmail (attach resume.docx)":
+                                        if email_method == "Gmail (attach resume)":
                                             send_recruiter_email(
-                                                recipient, email_subject, email_body, RESUME_PATH
+                                                recipient, email_subject, email_body, attachment
                                             )
                                         else:
                                             send_email(recipient, email_subject, email_body)
