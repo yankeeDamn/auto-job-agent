@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -35,10 +36,14 @@ RESUMES_DIR = ROOT / "resumes"
 REPORTS_DIR = ROOT / "reports"
 PIPELINE_PATH = ROOT / "daily_pipeline.py"
 
-TAB_PIPELINE = "📋 Pipeline & Jobs"
+TAB_TODAY = "⚡ Today"
+TAB_PIPELINE = "📋 All Jobs"
 TAB_REVIEW = "✍️ Review & Apply"
 TAB_REPORTS = "📈 Daily Reports & Prep"
 TAB_PROFILE = "👤 Career Profile"
+PREPARE_MIN_SCORE = 80
+RECENT_DAYS = 3
+DAILY_EMAIL_LIMIT = 10
 STATUSES = ["NEW", "READY_TO_SUBMIT", "AUTO_FILLED", "APPLIED", "EMAILED", "SKIPPED"]
 STATUS_COLORS = {
     "NEW": "#2563eb",
@@ -194,40 +199,177 @@ def mark_applied(job_id: int) -> None:
         st.session_state["notice"] = "Application recorded."
 
 
-def ready_queue(ready: list[dict[str, Any]]) -> None:
-    """List the jobs waiting for you to submit, with the actions for each."""
-    st.subheader(f"🚀 Ready to submit ({len(ready)})")
-    st.caption("Open the listing, attach the PDF, submit on the job site, then mark it.")
-    for job in ready:
-        job_id, pdf_path = job["id"], resume_file(job)
-        with st.container(border=True):
-            st.markdown(
-                f"**{html.escape(job['title'] or '')}** · "
-                f"{html.escape(job['company'] or 'Unknown company')} · {job['score']}%",
-                unsafe_allow_html=True,
+@st.cache_resource
+def pace_gemini() -> None:
+    """Keep dashboard searches inside the free tier's per-minute limit."""
+    from daily_pipeline import _pace_gemini
+
+    _pace_gemini()
+
+
+def age_in_days(timestamp: str | None) -> int | None:
+    """Days since a UTC database timestamp, using your local calendar."""
+    try:
+        moment = datetime.fromisoformat(str(timestamp)).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return (datetime.now().date() - moment.astimezone().date()).days
+
+
+def find_and_prepare(min_score: int, limit: int) -> str:
+    """Fetch recent jobs and build resumes for the best new ones."""
+    problems = []
+    try:
+        pace_gemini()
+        found = run_discovery(min_score=min_score)
+    except Exception as exc:
+        found, problems = 0, [f"Search failed: {exc}"]
+    best = [
+        job for job in db.list_jobs()
+        if job["status"] == "NEW"
+        and (job["score"] or 0) >= PREPARE_MIN_SCORE
+        and (age_in_days(job["created_at"]) or 0) <= RECENT_DAYS
+    ][:limit]
+    prepared = 0
+    for job in best:
+        try:
+            path = create_resume(job)
+            db.record_application(job["id"], "READY_TO_SUBMIT", notes=path)
+            prepared += 1
+        except Exception as exc:
+            problems.append(f"Resume failed for {job['title']}: {exc}")
+    if problems:
+        st.session_state["failure"] = "  \n".join(problems)
+    return f"Found {found} new matching jobs and prepared {prepared} application(s)."
+
+
+def emails_sent_today(history: list[dict[str, Any]]) -> int:
+    return sum(
+        item["status"] == "EMAILED" and age_in_days(item["created_at"]) == 0
+        for item in history
+    )
+
+
+def send_from_today(job_id: int) -> None:
+    """Send the email shown on a Today card (runs as its button's callback)."""
+    job = next((item for item in db.list_jobs() if item["id"] == job_id), None)
+    recipient = st.session_state.get(f"today_to_{job_id}", "").strip()
+    subject = st.session_state.get(f"today_subject_{job_id}", "")
+    body = st.session_state.get(f"today_body_{job_id}", "")
+    try:
+        if job is None:
+            raise ValueError("This job no longer exists.")
+        if not st.session_state.get(f"today_checked_{job_id}"):
+            raise ValueError("Tick the check box before sending.")
+        history = db.list_applications()
+        if any(i["job_id"] == job_id and i["status"] == "EMAILED" for i in history):
+            raise ValueError("A recruiter email was already sent for this job.")
+        if emails_sent_today(history) >= DAILY_EMAIL_LIMIT:
+            raise ValueError(f"Daily limit of {DAILY_EMAIL_LIMIT} emails reached.")
+        db.save_job_draft(job_id, job.get("cover_note") or "", recipient, subject, body)
+        with st.spinner("Sending email..."):
+            send_recruiter_email(recipient, subject, body, resume_file(job))
+    except Exception as exc:
+        st.session_state["failure"] = f"Email not sent: {exc}"
+        return
+    try:
+        db.record_application(
+            job_id, "emailed", notes=subject, email_to=recipient,
+            email_subject=subject, email_body=body,
+        )
+    except Exception as exc:
+        st.session_state["failure"] = (
+            f"Email was sent but not recorded. Do not resend without checking: {exc}"
+        )
+        return
+    # Let the Review tab reload the saved draft.
+    for key in ("draft_subject_", "draft_body_", "recipient_"):
+        st.session_state.pop(f"{key}{job_id}", None)
+    st.session_state["notice"] = f"Email sent to {recipient}."
+
+
+def skip_job(job_id: int) -> None:
+    try:
+        db.record_application(job_id, "SKIPPED")
+    except Exception as exc:
+        st.session_state["failure"] = f"Could not update the job: {exc}"
+    else:
+        st.session_state["notice"] = "Removed from Today."
+
+
+def today_card(job: dict[str, Any], history: list[dict[str, Any]]) -> None:
+    """One prepared application with everything needed to finish it."""
+    job_id, pdf_path = job["id"], resume_file(job)
+    emailed = any(i["job_id"] == job_id and i["status"] == "EMAILED" for i in history)
+    days = age_in_days(job["created_at"])
+    found = "" if days is None else ("found today" if days == 0 else f"found {days}d ago")
+    with st.container(border=True):
+        st.markdown(
+            f'<div class="job-title">{html.escape(job["title"] or "")}</div>'
+            f'<div class="job-meta">{html.escape(job["company"] or "Unknown company")}'
+            f' · {html.escape(job["location"] or "Location not listed")} · {found}</div>'
+            + pill(f"{job['score']}% match", score_color(job["score"] or 0))
+            + (pill("Recruiter emailed", STATUS_COLORS["EMAILED"]) if emailed else ""),
+            unsafe_allow_html=True,
+        )
+        listing, resume, done, skip = st.columns(4)
+        if web_url(job["job_url"]):
+            listing.link_button("1. Open listing ↗", job["job_url"], width="stretch")
+        if pdf_path.is_file():
+            resume.download_button(
+                "2. Download resume", data=pdf_path.read_bytes(),
+                file_name=pdf_path.name, mime="application/pdf",
+                key=f"queue_pdf_{job_id}", on_click="ignore", width="stretch",
             )
-            listing, resume, review, done = st.columns(4)
-            if web_url(job["job_url"]):
-                listing.link_button("1. Open listing ↗", job["job_url"], width="stretch")
-            if pdf_path.is_file():
-                resume.download_button(
-                    "2. Download resume",
-                    data=pdf_path.read_bytes(),
-                    file_name=pdf_path.name,
-                    mime="application/pdf",
-                    key=f"queue_pdf_{job_id}",
-                    on_click="ignore",
-                    width="stretch",
-                )
-            else:
-                resume.caption("No PDF yet. Generate it under Review.")
-            review.button(
-                "Review details", key=f"queue_review_{job_id}",
+        else:
+            resume.button(
+                "Review to add resume", key=f"queue_review_{job_id}",
                 on_click=open_review, args=(job_id,), width="stretch",
             )
-            done.button(
-                "3. I submitted it", key=f"queue_done_{job_id}", type="primary",
-                on_click=mark_applied, args=(job_id,), width="stretch",
+        done.button(
+            "3. I submitted it", key=f"queue_done_{job_id}", type="primary",
+            on_click=mark_applied, args=(job_id,), width="stretch",
+        )
+        skip.button(
+            "Not interested", key=f"queue_skip_{job_id}",
+            on_click=skip_job, args=(job_id,), width="stretch",
+        )
+        if emailed:
+            return
+        address = (job.get("recruiter_email") or "").strip()
+        title = f"✉️ Email the recruiter ({address})" if address else "✉️ Email the recruiter"
+        with st.expander(title):
+            if not address:
+                st.info("No address was found. Add one if you know it.")
+            elif address.casefold() in (job.get("description") or "").casefold():
+                st.caption("This address appears in the job listing.")
+            else:
+                st.warning(
+                    "This address did not come from the listing text. It may be from a "
+                    "web search and belong to the wrong team. Check it before sending."
+                )
+            if any(address and i["email_to"].casefold() == address.casefold() for i in history):
+                st.warning("You have already emailed this address about another job.")
+            subject, body = build_email_draft(job, profile)
+            body = job.get("recruiter_email_body") or body
+            name = str(profile.get("name") or "").strip()
+            if name and name.casefold() not in body.casefold():
+                body = f"{body}\n\nBest regards,\n{name}"
+            st.text_input("To", value=address, key=f"today_to_{job_id}")
+            st.text_input(
+                "Email subject", value=job.get("recruiter_email_subject") or subject,
+                key=f"today_subject_{job_id}",
+            )
+            st.text_area("Email text", value=body, height=180, key=f"today_body_{job_id}")
+            attached = pdf_path.name if pdf_path.is_file() else "nothing yet"
+            st.caption(f"Attachment: {attached}")
+            checked = st.checkbox(
+                "I checked the address, the text and the resume", key=f"today_checked_{job_id}"
+            )
+            st.button(
+                "Send to recruiter", key=f"today_send_{job_id}", type="primary",
+                on_click=send_from_today, args=(job_id,),
+                disabled=not (checked and pdf_path.is_file()),
             )
 
 
@@ -255,43 +397,43 @@ activity = db.list_applications()
 # ---------------------------------------------------------------- Sidebar
 with st.sidebar:
     st.header("🎯 Command Center")
-    st.subheader("Search new jobs")
-    min_score = st.slider("Minimum Gemini match score", 50, 95, 75)
-    if st.button(
-        "Search new jobs with Gemini",
-        type="primary",
-        width="stretch",
-        help="Sends your profile and job descriptions to Google, and searches "
-        "job boards and DuckDuckGo.",
-    ):
-        try:
-            with st.spinner("Searching and evaluating jobs..."):
-                count = run_discovery(min_score=min_score)
-        except Exception as exc:
-            st.error(f"Discovery failed: {exc}")
-        else:
-            flash(f"Added {count} new matching jobs.")
-
     st.subheader("Filters")
     status_filter = st.selectbox("Filter by status", ["ALL", *STATUSES])
     source_filter = st.multiselect(
         "Source", list(SOURCES), format_func=SOURCES.get, placeholder="All sources"
     )
 
-    st.divider()
-    if st.button(
-        "▶ Run Daily Pipeline",
-        width="stretch",
-        help="Discovers jobs, builds resumes, writes today's report and emails it. "
-        "Takes several minutes and uses your Gemini allowance.",
-    ):
-        try:
-            with st.spinner("Running the daily pipeline. This can take 15 minutes..."):
-                run_daily_pipeline()
-        except Exception as exc:
-            st.error(f"Daily pipeline: {exc}")
-        else:
-            flash("Daily pipeline finished. See the Daily Reports tab.")
+    with st.expander("Search settings & tools"):
+        min_score = st.slider("Minimum Gemini match score", 50, 95, 75)
+        if st.button(
+            "Search new jobs with Gemini",
+            type="primary",
+            width="stretch",
+            help="Sends your profile and job descriptions to Google, and searches "
+            "job boards and DuckDuckGo.",
+        ):
+            try:
+                with st.spinner("Searching and evaluating jobs..."):
+                    pace_gemini()
+                    count = run_discovery(min_score=min_score)
+            except Exception as exc:
+                st.error(f"Discovery failed: {exc}")
+            else:
+                flash(f"Added {count} new matching jobs.")
+
+        if st.button(
+            "▶ Run Daily Pipeline",
+            width="stretch",
+            help="Discovers jobs, builds resumes, writes today's report and emails it. "
+            "Takes several minutes and uses your Gemini allowance.",
+        ):
+            try:
+                with st.spinner("Running the daily pipeline. This can take 15 minutes..."):
+                    run_daily_pipeline()
+            except Exception as exc:
+                st.error(f"Daily pipeline: {exc}")
+            else:
+                flash("Daily pipeline finished. See the Daily Reports tab.")
 
     with st.expander("Keyword search (no Gemini)"):
         search_term = st.text_input(
@@ -360,15 +502,43 @@ jobs = [
 ]
 jobs_by_id = {job["id"]: job for job in jobs}
 
-pipeline_tab, review_tab, reports_tab, profile_tab = st.tabs(
-    [TAB_PIPELINE, TAB_REVIEW, TAB_REPORTS, TAB_PROFILE], key="tabs", on_change=reset_table
+today_tab, pipeline_tab, review_tab, reports_tab, profile_tab = st.tabs(
+    [TAB_TODAY, TAB_PIPELINE, TAB_REVIEW, TAB_REPORTS, TAB_PROFILE], key="tabs", on_change=reset_table
 )
 
 # ---------------------------------------------------------------- Tab 1
+with today_tab:
+    st.markdown("Press the button, check each card below, then apply and email.")
+    run_column, limit_column = st.columns([3, 1], vertical_alignment="bottom")
+    limit = limit_column.number_input("How many to prepare", 1, 10, 5)
+    if run_column.button(
+        "⚡ Find recent jobs & prepare my applications",
+        type="primary",
+        width="stretch",
+        help="Searches jobs from the last 72 hours, scores them with Gemini and writes "
+        f"resumes for new matches of {PREPARE_MIN_SCORE}% or more. Nothing is sent.",
+    ):
+        try:
+            with st.spinner("Searching, scoring and writing resumes. This takes several minutes..."):
+                message = find_and_prepare(min_score, int(limit))
+        except Exception as exc:
+            st.error(f"Could not finish: {exc}")
+        else:
+            flash(message)
+    applied_ids = ever["APPLIED"]
+    waiting = [
+        job for job in all_jobs
+        if job["status"] in ("READY_TO_SUBMIT", "AUTO_FILLED")
+        or (job["status"] == "EMAILED" and job["id"] not in applied_ids)
+    ]
+    st.subheader(f"Waiting for you ({len(waiting)})")
+    st.caption(f"Recruiter emails sent today: {emails_sent_today(activity)} of {DAILY_EMAIL_LIMIT}")
+    if not waiting:
+        st.info("Nothing waiting. Press the button above to find new jobs.")
+    for job in waiting:
+        today_card(job, activity)
+
 with pipeline_tab:
-    ready = [job for job in jobs if job["status"] in ("READY_TO_SUBMIT", "AUTO_FILLED")]
-    if ready:
-        ready_queue(ready)
     st.write(f"Showing **{len(jobs)}** job(s).")
     if not jobs:
         st.info("No listings match these filters. Run a search or change the filters.")
