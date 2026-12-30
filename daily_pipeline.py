@@ -175,6 +175,26 @@ def count_waiting() -> int:
         connection.close()
 
 
+def last_job_id() -> int:
+    db.initialize_db(db.DB_PATH)
+    connection = db.get_conn(db.DB_PATH)
+    try:
+        return connection.execute("SELECT COALESCE(MAX(id), 0) FROM jobs").fetchone()[0]
+    finally:
+        connection.close()
+
+
+def jobs_added_after(job_id: int) -> list[dict[str, Any]]:
+    connection = db.get_conn(db.DB_PATH)
+    try:
+        rows = connection.execute(
+            "SELECT * FROM jobs WHERE id > ? ORDER BY match_score DESC, id", (job_id,)
+        ).fetchall()
+    finally:
+        connection.close()
+    return [dict(row) for row in rows]
+
+
 def _load_resume_generator():
     """Import tailor_resume, keeping it compatible with both fpdf and fpdf2.
 
@@ -317,6 +337,7 @@ def build_report(
     new_saved: int | None,
     waiting: int,
     problems: list[str],
+    found: list[dict[str, Any]] | None = None,
 ) -> str:
     lines = [
         f"# Daily job report - {date.today():%Y-%m-%d}",
@@ -339,11 +360,27 @@ def build_report(
                 f"| {job['match_score']} | {_cell(job['title'])} | "
                 f"{_cell(job['company'])} | {_cell(job['location'])} | "
                 f"{job['status']} | "
-                f"{_link(job['job_url'])} | `{job['resume_path']}` |"
+                f"{_link(job['job_url'])} | `{Path(job['resume_path'] or '').name}` |"
             )
         lines += ["", "Read each PDF against your real experience before submitting."]
     else:
         lines.append("No jobs were queued today.")
+
+    queued_ids = {job["id"] for job in jobs}
+    others = [job for job in found or [] if job["id"] not in queued_ids]
+    if others:
+        lines += [
+            "",
+            "## Other new matches",
+            "",
+            "| Score | Title | Company | Location | Listing |",
+            "|---|---|---|---|---|",
+        ]
+        lines += [
+            f"| {job['match_score']} | {_cell(job['title'])} | {_cell(job['company'])} | "
+            f"{_cell(job['location'])} | {_link(job['job_url'])} |"
+            for job in others
+        ]
 
     lines += ["", "## Top skill gaps", ""]
     if insights is None:
@@ -371,8 +408,24 @@ def build_report(
     return "\n".join(lines) + "\n"
 
 
-def email_report(report_path: Path) -> None:
-    """Email the report to yourself, as the message body and as an attachment."""
+def report_html(markdown: str) -> str:
+    """Format the report for email; empty when the converter is not installed."""
+    try:
+        from markdown_it import MarkdownIt
+    except ImportError:
+        return ""
+    # Raw HTML stays switched off because job titles come from other websites.
+    converter = MarkdownIt("commonmark", {"html": False}).enable("table")
+    style = (
+        "<style>body{font-family:Arial,sans-serif;font-size:14px}"
+        "table{border-collapse:collapse}"
+        "th,td{border:1px solid #ccc;padding:5px 8px;text-align:left}</style>"
+    )
+    return f"<html><head>{style}</head><body>{converter.render(markdown)}</body></html>"
+
+
+def email_report(report_path: Path, resumes: tuple[str, ...] = ()) -> None:
+    """Email the report to yourself, with the resumes queued today."""
     from apply_and_email import send_recruiter_email
 
     # Despite its name, this is the project's Gmail sender using
@@ -382,6 +435,8 @@ def email_report(report_path: Path) -> None:
         f"Job agent daily report - {date.today():%Y-%m-%d}",
         report_path.read_text(encoding="utf-8"),
         report_path,
+        html_body=report_html(report_path.read_text(encoding="utf-8")),
+        extra_attachments=tuple(path for path in resumes if Path(path).is_file()),
     )
 
 
@@ -393,6 +448,7 @@ def main() -> int:
     problems: list[str] = []
 
     new_saved = None
+    before = last_job_id()
     try:
         from search_and_score import run_discovery
 
@@ -415,13 +471,18 @@ def main() -> int:
 
     report_path = _private_dir(REPORTS_DIR) / f"daily_report_{date.today():%Y-%m-%d}.md"
     report_path.write_text(
-        build_report(jobs, insights, new_saved, count_waiting(), problems),
+        build_report(
+            jobs, insights, new_saved, count_waiting(), problems, jobs_added_after(before)
+        ),
         encoding="utf-8",
     )
     logger.info("Report written to %s", report_path)
 
     try:
-        email_report(report_path)
+        email_report(
+            report_path,
+            tuple(job["resume_path"] for job in jobs if job["resume_path"]),
+        )
         logger.info("Report emailed")
     except Exception as exc:
         logger.exception("Could not email the report")
