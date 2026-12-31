@@ -96,7 +96,7 @@ class DiscoveryTests(unittest.TestCase):
                 with self.assertLogs("search_and_score", level="INFO") as logs:
                     self.assertEqual(search_and_score.run_discovery(), 1)
                 self.assertTrue(
-                    any("Found 2 raw jobs." in message for message in logs.output),
+                    any("Found 3 raw jobs." in message for message in logs.output),
                     logs.output,
                 )
             generate.assert_called_once()
