@@ -12,6 +12,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, SecretStr
+from profile_config import get_setting
 
 load_dotenv(Path(__file__).with_name(".env"))
 
@@ -25,7 +26,7 @@ def generate_email_draft(
     job: dict[str, Any], profile: dict[str, Any]
 ) -> tuple[str, str]:
     """Generate an editable draft; this sends job and career details to Google."""
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    api_key = get_setting("GEMINI_API_KEY")
     if not api_key:
         raise ValueError("Missing GEMINI_API_KEY in .env.")
 
@@ -83,10 +84,10 @@ def build_email_draft(
 
 def send_email(to_address: str, subject: str, body: str) -> None:
     """Send one email through configured SMTP after the caller's confirmation."""
-    if os.getenv("SMTP_ENABLED", "false").strip().casefold() != "true":
+    if get_setting("SMTP_ENABLED", "false").casefold() != "true":
         raise RuntimeError("Email sending is disabled. Set SMTP_ENABLED=true in .env.")
     required = ("SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM")
-    missing = [key for key in required if not os.getenv(key, "").strip()]
+    missing = [key for key in required if not get_setting(key)]
     if missing:
         raise RuntimeError(f"Missing SMTP configuration: {', '.join(missing)}.")
     if not to_address.strip() or "@" not in to_address:
@@ -95,17 +96,17 @@ def send_email(to_address: str, subject: str, body: str) -> None:
         raise ValueError("Email subject and body must not be empty.")
 
     email = EmailMessage()
-    email["From"] = os.environ["SMTP_FROM"]
+    email["From"] = get_setting("SMTP_FROM")
     email["To"] = to_address.strip()
     email["Subject"] = subject.strip()
     email.set_content(body)
 
-    host = os.environ["SMTP_HOST"]
-    port = int(os.getenv("SMTP_PORT", "587"))
+    host = get_setting("SMTP_HOST")
+    port = int(get_setting("SMTP_PORT", "587"))
     with smtplib.SMTP(host, port, timeout=30) as server:
-        if os.getenv("SMTP_USE_TLS", "true").strip().casefold() == "true":
+        if get_setting("SMTP_USE_TLS", "true").casefold() == "true":
             server.starttls(context=ssl.create_default_context())
-        server.login(os.environ["SMTP_USERNAME"], os.environ["SMTP_PASSWORD"])
+        server.login(get_setting("SMTP_USERNAME"), get_setting("SMTP_PASSWORD"))
         server.send_message(email)
 
 
@@ -118,8 +119,8 @@ def send_recruiter_email(
     extra_attachments: tuple[str | Path, ...] = (),
 ) -> None:
     """Send an explicitly requested Gmail message with the specified resume."""
-    gmail_address = os.getenv("GMAIL_ADDRESS", "").strip()
-    gmail_password = "".join(os.getenv("GMAIL_APP_PASSWORD", "").split())
+    gmail_address = get_setting("GMAIL_ADDRESS")
+    gmail_password = "".join(get_setting("GMAIL_APP_PASSWORD").split())
     if not gmail_address or not gmail_password:
         raise ValueError("Missing GMAIL_ADDRESS or GMAIL_APP_PASSWORD in .env.")
     if not to_email.strip() or "@" not in to_email:
