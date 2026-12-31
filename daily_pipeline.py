@@ -21,6 +21,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
 import db
+from profile_config import load_profile as load_candidate_profile
 
 
 ROOT = Path(__file__).resolve().parent
@@ -117,10 +118,10 @@ def _pace_gemini() -> None:
 
 
 def _load_profile() -> dict[str, Any]:
-    with PROFILE_PATH.open(encoding="utf-8") as profile_file:
-        profile = json.load(profile_file)
+    """Load the same profile source as the dashboard, with local-file fallback."""
+    profile = load_candidate_profile(PROFILE_PATH)
     if not isinstance(profile, dict):
-        raise ValueError("profile.json must contain a JSON object.")
+        raise ValueError("Candidate profile must contain a JSON object.")
     return profile
 
 

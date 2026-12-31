@@ -9,14 +9,13 @@ from dotenv import load_dotenv
 from fpdf import FPDF
 from google import genai
 from pydantic import BaseModel
+from profile_config import get_setting, load_profile as load_candidate_profile
 
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
-client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
-
-with (ROOT / "profile.json").open("r", encoding="utf-8") as profile_file:
-    PROFILE = json.load(profile_file)
+client = genai.Client(api_key=get_setting("GEMINI_API_KEY"))
+PROFILE = load_candidate_profile(ROOT / "profile.json")
 
 
 class TailoredResume(BaseModel):

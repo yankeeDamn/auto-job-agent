@@ -1,17 +1,19 @@
 """SQLite persistence for job listings and application activity."""
 
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
 
-DB_PATH = Path(__file__).with_name("jobs.db")
+DB_PATH = Path(os.getenv("JOB_DB_PATH", str(Path(__file__).with_name("jobs.db"))))
 
 
 @contextmanager
 def _connect(db_path: str | Path = DB_PATH) -> Iterator[sqlite3.Connection]:
+    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(db_path, check_same_thread=False)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
@@ -67,6 +69,7 @@ def init_db(db_path: str | Path = DB_PATH) -> None:
 
 def get_conn(db_path: str | Path = DB_PATH) -> sqlite3.Connection:
     """Return a configured SQLite connection for direct database operations."""
+    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(db_path, check_same_thread=False)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")

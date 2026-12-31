@@ -27,6 +27,7 @@ from apply_and_email import (
     launch_autofill,
 )
 from search_and_score import evaluate_job, run_discovery, search_jobs
+from profile_config import load_profile as load_candidate_profile, profile_is_secret_backed
 
 
 ROOT = Path(__file__).resolve().parent
@@ -63,6 +64,16 @@ STATUS_COLORS = {
     "SKIPPED": "#64748b",
 }
 SOURCES = {"linkedin": "LinkedIn", "naukri": "Naukri", "indeed": "Indeed", "ats": "ATS"}
+INTERNATIONAL_LOCATIONS = [
+    "Germany", "Canada", "Japan", "Netherlands", "Ireland", "France",
+    "Sweden", "Denmark", "Spain", "Poland", "United Kingdom",
+]
+SEARCH_TRACKS = [
+    "Nexthink / DEX",
+    "EUC / Endpoint Engineering",
+    "IT Leadership",
+    "AI / IT Automation",
+]
 
 load_dotenv(ROOT / ".env")
 st.set_page_config(page_title="Career Command Center", page_icon="🎯", layout="wide")
@@ -93,19 +104,23 @@ st.markdown(
 
 def load_profile() -> dict[str, Any]:
     try:
-        with PROFILE_PATH.open(encoding="utf-8") as profile_file:
-            profile = json.load(profile_file)
-    except (OSError, json.JSONDecodeError) as exc:
-        st.error(f"Could not read profile.json: {exc}")
+        profile = load_candidate_profile(PROFILE_PATH)
+    except (OSError, ValueError) as exc:
+        st.error(str(exc))
         return {}
     if not isinstance(profile, dict):
-        st.error("profile.json must contain a JSON object.")
+        st.error("Candidate profile must contain a JSON object.")
         return {}
     return profile
 
 
 def save_profile(data: dict[str, Any]) -> None:
-    """Replace profile.json in one step, keeping the previous copy in backups/."""
+    """Save locally; hosted Secrets are read-only and must be edited in Streamlit settings."""
+    if profile_is_secret_backed():
+        raise PermissionError(
+            "This profile is loaded from Streamlit Secrets and cannot be saved from the dashboard. "
+            "Edit the candidate_profile section in the app Secrets settings instead."
+        )
     if PROFILE_PATH.is_file():
         backups = PROFILE_PATH.parent / "backups"
         backups.mkdir(exist_ok=True)
@@ -225,12 +240,12 @@ def age_in_days(timestamp: str | None) -> int | None:
     return (datetime.now().date() - moment.astimezone().date()).days
 
 
-def find_and_prepare(min_score: int, limit: int) -> str:
+def find_and_prepare(min_score: int, limit: int, locations: list[str] | None = None, search_tracks: list[str] | None = None) -> str:
     """Fetch recent jobs and build resumes for the best new ones."""
     problems = []
     try:
         pace_gemini()
-        found = run_discovery(min_score=min_score)
+        found = run_discovery(min_score=min_score, locations=locations, search_tracks=search_tracks)
     except Exception as exc:
         found, problems = 0, [f"Search failed: {exc}"]
     best = [
@@ -598,6 +613,18 @@ with st.sidebar:
 
     with st.expander("Search settings & tools"):
         min_score = st.slider("Minimum Gemini match score", 50, 95, 75)
+        selected_locations = st.multiselect(
+            "Countries / markets",
+            INTERNATIONAL_LOCATIONS,
+            default=INTERNATIONAL_LOCATIONS,
+            help="Select the countries to search in this discovery run.",
+        )
+        selected_tracks = st.multiselect(
+            "Career tracks",
+            SEARCH_TRACKS,
+            default=SEARCH_TRACKS[:3],
+            help="AI / IT Automation is an additional track; choose it when you want those roles included.",
+        )
         if st.button(
             "Search new jobs with Gemini",
             type="primary",
@@ -608,7 +635,7 @@ with st.sidebar:
             try:
                 with st.spinner("Searching and evaluating jobs..."):
                     pace_gemini()
-                    count = run_discovery(min_score=min_score)
+                    count = run_discovery(min_score=min_score, locations=selected_locations, search_tracks=selected_tracks)
             except Exception as exc:
                 st.error(f"Discovery failed: {exc}")
             else:
@@ -723,7 +750,7 @@ with today_tab:
     ):
         try:
             with st.spinner("Searching, scoring and writing resumes. This takes several minutes..."):
-                message = find_and_prepare(min_score, int(limit))
+                message = find_and_prepare(min_score, int(limit), selected_locations, selected_tracks)
         except Exception as exc:
             st.error(f"Could not finish: {exc}")
         else:

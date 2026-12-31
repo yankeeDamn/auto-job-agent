@@ -51,7 +51,10 @@ class DashboardTests(unittest.TestCase):
                 self.assertTrue(any("Relevant skills." in element.value for element in app.markdown))
 
                 next(button for button in app.button if button.label == "Search new jobs with Gemini").click().run()
-                discovery.assert_called_once_with(min_score=75)
+                discovery.assert_called_once()
+                self.assertEqual(discovery.call_args.kwargs["min_score"], 75)
+                self.assertIn("Germany", discovery.call_args.kwargs["locations"])
+                self.assertIn("Nexthink / DEX", discovery.call_args.kwargs["search_tracks"])
                 self.assertFalse(app.exception)
 
                 next(box for box in app.checkbox if box.label.startswith("I reviewed")).check()

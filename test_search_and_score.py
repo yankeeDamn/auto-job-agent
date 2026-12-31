@@ -96,7 +96,7 @@ class DiscoveryTests(unittest.TestCase):
                 with self.assertLogs("search_and_score", level="INFO") as logs:
                     self.assertEqual(search_and_score.run_discovery(), 1)
                 self.assertTrue(
-                    any("Found 2 raw jobs." in message for message in logs.output),
+                    any("Found 3 raw jobs." in message for message in logs.output),
                     logs.output,
                 )
             generate.assert_called_once()
@@ -142,6 +142,38 @@ class DiscoveryTests(unittest.TestCase):
                 recruiter_email_body="",
             )
 
+
+
+    def test_score_rewards_target_country_and_relevant_skills(self):
+        profile = {
+            "location": "Kolkata, India",
+            "preferred_titles": ["Nexthink", "Digital Employee Experience Engineer"],
+            "skills": ["Nexthink DEX", "NQL", "Microsoft Intune", "PowerShell"],
+            "job_preferences": {
+                "countries": ["Germany", "Canada", "Japan", "All suitable European countries"],
+                "remote_willing": True
+            }
+        }
+        job = {
+            "title": "Senior Nexthink DEX Engineer",
+            "location": "Berlin, Germany",
+            "description": "Nexthink DEX, NQL investigations, Microsoft Intune and PowerShell."
+        }
+        self.assertGreaterEqual(search_and_score.score_job(job, profile), 85)
+
+    def test_score_does_not_prefer_current_india_location_over_target_country(self):
+        profile = {
+            "location": "Kolkata, India",
+            "preferred_titles": ["Nexthink SME"],
+            "skills": ["Nexthink DEX"],
+            "job_preferences": {"countries": ["Germany", "Canada", "Japan"]}
+        }
+        abroad = {"title": "Nexthink SME", "location": "Munich, Germany", "description": "Nexthink DEX"}
+        india = {"title": "Nexthink SME", "location": "Kolkata, India", "description": "Nexthink DEX"}
+        self.assertGreater(
+            search_and_score.score_job(abroad, profile),
+            search_and_score.score_job(india, profile),
+        )
 
 if __name__ == "__main__":
     unittest.main()
