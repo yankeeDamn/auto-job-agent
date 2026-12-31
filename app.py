@@ -64,6 +64,16 @@ STATUS_COLORS = {
     "SKIPPED": "#64748b",
 }
 SOURCES = {"linkedin": "LinkedIn", "naukri": "Naukri", "indeed": "Indeed", "ats": "ATS"}
+INTERNATIONAL_LOCATIONS = [
+    "Germany", "Canada", "Japan", "Netherlands", "Ireland", "France",
+    "Sweden", "Denmark", "Spain", "Poland", "United Kingdom",
+]
+SEARCH_TRACKS = [
+    "Nexthink / DEX",
+    "EUC / Endpoint Engineering",
+    "IT Leadership",
+    "AI / IT Automation",
+]
 
 load_dotenv(ROOT / ".env")
 st.set_page_config(page_title="Career Command Center", page_icon="🎯", layout="wide")
@@ -230,12 +240,12 @@ def age_in_days(timestamp: str | None) -> int | None:
     return (datetime.now().date() - moment.astimezone().date()).days
 
 
-def find_and_prepare(min_score: int, limit: int) -> str:
+def find_and_prepare(min_score: int, limit: int, locations: list[str] | None = None, search_tracks: list[str] | None = None) -> str:
     """Fetch recent jobs and build resumes for the best new ones."""
     problems = []
     try:
         pace_gemini()
-        found = run_discovery(min_score=min_score)
+        found = run_discovery(min_score=min_score, locations=locations, search_tracks=search_tracks)
     except Exception as exc:
         found, problems = 0, [f"Search failed: {exc}"]
     best = [
@@ -603,6 +613,18 @@ with st.sidebar:
 
     with st.expander("Search settings & tools"):
         min_score = st.slider("Minimum Gemini match score", 50, 95, 75)
+        selected_locations = st.multiselect(
+            "Countries / markets",
+            INTERNATIONAL_LOCATIONS,
+            default=INTERNATIONAL_LOCATIONS,
+            help="Select the countries to search in this discovery run.",
+        )
+        selected_tracks = st.multiselect(
+            "Career tracks",
+            SEARCH_TRACKS,
+            default=SEARCH_TRACKS[:3],
+            help="AI / IT Automation is an additional track; choose it when you want those roles included.",
+        )
         if st.button(
             "Search new jobs with Gemini",
             type="primary",
@@ -613,7 +635,7 @@ with st.sidebar:
             try:
                 with st.spinner("Searching and evaluating jobs..."):
                     pace_gemini()
-                    count = run_discovery(min_score=min_score)
+                    count = run_discovery(min_score=min_score, locations=selected_locations, search_tracks=selected_tracks)
             except Exception as exc:
                 st.error(f"Discovery failed: {exc}")
             else:
@@ -728,7 +750,7 @@ with today_tab:
     ):
         try:
             with st.spinner("Searching, scoring and writing resumes. This takes several minutes..."):
-                message = find_and_prepare(min_score, int(limit))
+                message = find_and_prepare(min_score, int(limit), selected_locations, selected_tracks)
         except Exception as exc:
             st.error(f"Could not finish: {exc}")
         else:
