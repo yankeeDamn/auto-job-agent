@@ -53,7 +53,9 @@ def load_profile(profile_path: str | Path | None = None) -> dict[str, Any]:
 
 
 def profile_is_secret_backed() -> bool:
-    """Return True when Streamlit Secrets currently supplies the profile."""
+    """Return True when an external configuration source supplies the profile."""
+    if os.getenv("CANDIDATE_PROFILE_JSON", "").strip():
+        return True
     try:
         import streamlit as st
         return bool(_as_profile(st.secrets.get("candidate_profile")))
