@@ -28,7 +28,7 @@ technical_content_profile = "https://nmimns.academia.edu/YankeeDamngithubio"
 current_title = "Technical Team Lead (Nexthink SME & Digital Workplace)"
 current_company = "Cognizant"
 experience_years = 8
-summary = "Use the professional summary from your verified resume."
+summary = "Nexthink Subject Matter Expert and Technical Team Lead with 8+ years of enterprise EUC and Digital Workplace experience. Specialises in Nexthink DEX proactive remediation, NQL investigations, Live Dashboards, Campaigns, signed PowerShell Remote Actions, endpoint onboarding and ServiceNow integration. Reported 25% reduction in L1 support ticket volume through proactive remediation workflows."
 preferred_titles = [
   "Nexthink SME",
   "Nexthink Consultant",
@@ -57,8 +57,32 @@ preferred_locations = [
   "Germany", "Canada", "Japan", "Netherlands", "Ireland",
   "France", "Sweden", "Denmark", "Spain", "Poland", "United Kingdom"
 ]
-certifications = ["Populate from verified resume"]
-education = "Populate from verified resume"
+certifications = ["Nexthink Digital Employee Experience (DEX)", "Nexthink Amplify", "Generative AI"]
+education = "B.Tech in Information Technology, MAKAUT, Kolkata (2012–2016)"
+
+[[candidate_profile.experience]]
+title = "Technical Team Lead (Nexthink SME & Digital Workplace)"
+company = "Cognizant"
+location = "Kolkata"
+dates = "2022–Present"
+bullets = [
+  "Designed proactive DEX remediation workflows, engagement campaigns and self-healing playbooks; reduced L1 support ticket volume by 25%.",
+  "Developed, signed and governed PowerShell Remote Actions for endpoint diagnostics and remediation.",
+  "Configured Nexthink Infinity, NQL investigations, Live Dashboards, alerts, diagnostics and RBAC.",
+  "Supported Collector deployment across Windows and VDI devices, connectivity validation and phased updates.",
+  "Led RCA and cross-team escalations and supported identity, access and vulnerability management."
+]
+
+[[candidate_profile.experience]]
+title = "Service Delivery Associate (EUC & Endpoint Engineering)"
+company = "Unisys"
+location = "India"
+dates = "2018–2022"
+bullets = [
+  "Managed enterprise endpoint migration from Workspace ONE to Microsoft Intune.",
+  "Led migration from One Identity Password Portal to Microsoft SSPR.",
+  "Resolved complex EUC, operating system and connectivity escalations for global clients."
+]
 remote_preference = "remote"
 notice_period = "90 days"
 
