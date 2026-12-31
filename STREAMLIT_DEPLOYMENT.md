@@ -2,6 +2,8 @@
 
 ## Required configuration
 
+Install dependencies from `requirements.txt`; this includes PDF and editable DOCX resume generation plus the optional PostgreSQL driver.
+
 The dashboard loads the candidate profile in this order:
 
 1. Streamlit Secrets: `candidate_profile`
@@ -115,9 +117,23 @@ Results depend on job-board access, rate limits and each source's coverage. Spon
 
 Email credentials are optional and are not required for job discovery. If you enable email functionality, configure the relevant Gmail or SMTP secrets only after reviewing the app's email confirmation controls. Do not enable automatic application submission.
 
-### Data persistence limitation
+### Persistent hosted storage (optional PostgreSQL)
 
-The current database implementation uses SQLite. Streamlit-hosted local files may not be durable across rebuilds or environment changes. This branch does not claim durable hosted history until a persistent database is configured and tested. Before relying on the hosted app as your sole application tracker, connect a managed database and migrate the SQLite schema/data with a reviewed migration.
+The app defaults to SQLite for local development. For durable hosted tracking, configure a PostgreSQL database such as a free-tier Neon project:
+
+1. Create a PostgreSQL database and copy its connection string from the provider.
+2. In Streamlit Community Cloud, open **App settings → Secrets**.
+3. Add a top-level secret (not inside `[candidate_profile]`):
+
+   ```toml
+   DATABASE_URL = "postgresql://USER:PASSWORD@HOST/DBNAME?sslmode=require"
+   ```
+
+   Replace the example with the provider's actual connection string. Never commit it to GitHub or share it in chat.
+4. Save and reboot the app. The dashboard should stop showing the local-SQLite persistence warning.
+5. Run a controlled test: add a job, save a draft, record a test status, reboot the app, and confirm the records remain.
+
+When `DATABASE_URL` is configured, the app initializes PostgreSQL tables and uses that database for new reads/writes. Without it, the app continues using SQLite. Existing `jobs.db` data is **not automatically migrated** into PostgreSQL; export/back up any history you need before switching and plan a separate reviewed migration. Do not assume old local records are present in the new database. The application schema is initialized automatically, but the database connection must be valid and reachable from Streamlit Cloud.
 
 ## Deployment checklist
 
