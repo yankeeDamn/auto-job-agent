@@ -59,6 +59,8 @@ preferred_locations = [
 ]
 certifications = ["Nexthink Digital Employee Experience (DEX)", "Nexthink Amplify", "Generative AI"]
 education = "B.Tech in Information Technology, MAKAUT, Kolkata (2012–2016)"
+remote_preference = "remote"
+notice_period = "90 days"
 
 [[candidate_profile.experience]]
 title = "Technical Team Lead (Nexthink SME & Digital Workplace)"
@@ -83,8 +85,6 @@ bullets = [
   "Led migration from One Identity Password Portal to Microsoft SSPR.",
   "Resolved complex EUC, operating system and connectivity escalations for global clients."
 ]
-remote_preference = "remote"
-notice_period = "90 days"
 
 [candidate_profile.job_preferences]
 primary_track = "Nexthink SME / Technical Team Lead"
