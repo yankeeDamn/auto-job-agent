@@ -742,7 +742,7 @@ today_tab, pipeline_tab, review_tab, tracker_tab, reports_tab, profile_tab = st.
 
 # ---------------------------------------------------------------- Tab 1
 with today_tab:
-    st.markdown("Press the button, check each card below, then apply and email.")
+    st.markdown("Search for matching roles, review each listing, and prepare your resume. Apply directly on the employer site; auto-fill never submits an application.")
     if profile and not profile.get("experience"):
         st.warning(
             "Your profile has no work history, so new resumes will not list your past "
