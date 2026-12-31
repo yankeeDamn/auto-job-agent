@@ -137,6 +137,8 @@ def score_job(job: dict[str, Any], profile: dict[str, Any]) -> int:
     location_score = 10 if not target_locations or any(value in location for value in target_locations) else 0
     if preferences.get("remote_willing") and ("remote" in location or "remote" in description):
         location_score = 10
+    if "remote" in location or "work from home" in description or "work-from-home" in description:
+        location_score = min(20, location_score + 10)
 
     # Do not penalize overseas roles just because the candidate currently lives in India.
     if not target_locations and _text(profile.get("location")).casefold() in location:
@@ -267,6 +269,7 @@ def run_discovery(
     min_score: int = 75,
     locations: list[str] | None = None,
     search_tracks: list[str] | None = None,
+    remote_only: bool = True,
 ) -> int:
     """Find new roles, evaluate them with Gemini, and save qualifying results."""
     if not 0 <= min_score <= 100:
@@ -338,6 +341,7 @@ def run_discovery(
                     results_wanted=per_search,
                     hours_old=168 if international else 72,
                     country_indeed=location if international else "India",
+                    is_remote=remote_only,
                 )
                 for row in results.to_dict(orient="records"):
                     candidates.append({
@@ -455,3 +459,4 @@ def run_discovery(
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     run_discovery()
+
