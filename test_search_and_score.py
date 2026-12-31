@@ -170,7 +170,7 @@ class DiscoveryTests(unittest.TestCase):
         }
         abroad = {"title": "Nexthink SME", "location": "Munich, Germany", "description": "Nexthink DEX"}
         india = {"title": "Nexthink SME", "location": "Kolkata, India", "description": "Nexthink DEX"}
-        self.assertEqual(
+        self.assertGreater(
             search_and_score.score_job(abroad, profile),
             search_and_score.score_job(india, profile),
         )
