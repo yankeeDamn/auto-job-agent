@@ -697,6 +697,12 @@ with st.sidebar:
 # ---------------------------------------------------------------- Header
 st.title("Career Command Center")
 st.caption("Discover, prepare and track. Review every opportunity before applying.")
+if db.storage_backend().startswith("SQLite"):
+    st.warning(
+        "This app is using local SQLite storage. On hosted deployments, records may not "
+        "survive rebuilds or restarts. Configure DATABASE_URL in Streamlit Secrets to use "
+        "a persistent PostgreSQL database; existing SQLite records are not migrated automatically."
+    )
 if "notice" in st.session_state:
     st.success(st.session_state.pop("notice"))
 if "failure" in st.session_state:
