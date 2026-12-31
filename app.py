@@ -132,9 +132,15 @@ def save_profile(data: dict[str, Any]) -> None:
 
 
 def resume_file(job: dict[str, Any]) -> Path:
-    """Mirror the file name that tailor_resume.generate_tailored_resume uses."""
+    """Return the PDF path for this job's tailored resume."""
     slug = re.sub(r"[^a-zA-Z0-9]+", "_", f"{job['company'] or ''}_{job['id']}").strip("_")
     return RESUMES_DIR / f"{slug}.pdf"
+
+
+def resume_docx_file(job: dict[str, Any]) -> Path:
+    """Return the editable DOCX paired with the PDF."""
+    slug = re.sub(r"[^a-zA-Z0-9]+", "_", f"{job['company'] or ''}_{job['id']}").strip("_")
+    return RESUMES_DIR / f"{slug}.docx"
 
 
 def create_resume(job: dict[str, Any]) -> str:
@@ -928,18 +934,28 @@ with review_tab:
                     key=f"cover_{job_id}",
                     height=130,
                 )
+                docx_path = resume_docx_file(selected)
                 if pdf_path.is_file():
-                    st.caption(f"Tailored resume ready: resumes/{pdf_path.name}")
+                    st.caption(f"Tailored resume ready: {pdf_path.name}")
                     st.download_button(
-                        "⬇ Preview tailored PDF",
+                        "⬇ Download tailored PDF",
                         data=pdf_path.read_bytes(),
                         file_name=pdf_path.name,
                         mime="application/pdf",
                         key=f"download_{job_id}",
                         width="stretch",
                     )
+                    if docx_path.is_file():
+                        st.download_button(
+                            "⬇ Download editable DOCX",
+                            data=docx_path.read_bytes(),
+                            file_name=docx_path.name,
+                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            key=f"download_docx_{job_id}",
+                            width="stretch",
+                        )
                 else:
-                    st.caption("No tailored resume yet for this job.")
+                    st.caption("No tailored resume yet for this job. Generate one to create both PDF and editable DOCX.")
                 if st.button(
                     "Regenerate resume PDF" if pdf_path.is_file() else "Generate resume PDF",
                     key=f"resume_{job_id}",
@@ -979,9 +995,19 @@ with review_tab:
                     else:
                         flash("Auto-fill finished. Check the form; submitting is up to you.")
 
+                st.info("Auto-fill only prepares the employer form. It does not submit it. Record an application only after you personally submit it on the employer's website.")
+                confirm_applied = st.checkbox(
+                    "I personally submitted this application on the employer's website.",
+                    key=f"confirm_applied_{job_id}",
+                )
                 applied_col, skip_col = st.columns(2)
-                if applied_col.button("✅ Mark as applied", width="stretch"):
-                    set_status(selected, "APPLIED", "Application recorded.")
+                if applied_col.button(
+                    "✅ Record employer submission",
+                    width="stretch",
+                    disabled=not confirm_applied,
+                    help="This only updates your tracker; it does not submit anything to the employer.",
+                ):
+                    set_status(selected, "APPLIED", "User confirmed submission on employer website.")
                 if skip_col.button("Skip job", width="stretch"):
                     set_status(selected, "SKIPPED", "Job marked as skipped.")
 
