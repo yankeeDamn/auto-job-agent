@@ -27,6 +27,7 @@ from apply_and_email import (
     launch_autofill,
 )
 from search_and_score import evaluate_job, run_discovery, search_jobs
+from profile_config import load_profile as load_candidate_profile, profile_is_secret_backed
 
 
 ROOT = Path(__file__).resolve().parent
@@ -93,19 +94,23 @@ st.markdown(
 
 def load_profile() -> dict[str, Any]:
     try:
-        with PROFILE_PATH.open(encoding="utf-8") as profile_file:
-            profile = json.load(profile_file)
-    except (OSError, json.JSONDecodeError) as exc:
-        st.error(f"Could not read profile.json: {exc}")
+        profile = load_candidate_profile(PROFILE_PATH)
+    except (OSError, ValueError) as exc:
+        st.error(str(exc))
         return {}
     if not isinstance(profile, dict):
-        st.error("profile.json must contain a JSON object.")
+        st.error("Candidate profile must contain a JSON object.")
         return {}
     return profile
 
 
 def save_profile(data: dict[str, Any]) -> None:
-    """Replace profile.json in one step, keeping the previous copy in backups/."""
+    """Save locally; hosted Secrets are read-only and must be edited in Streamlit settings."""
+    if profile_is_secret_backed():
+        raise PermissionError(
+            "This profile is loaded from Streamlit Secrets and cannot be saved from the dashboard. "
+            "Edit the candidate_profile section in the app Secrets settings instead."
+        )
     if PROFILE_PATH.is_file():
         backups = PROFILE_PATH.parent / "backups"
         backups.mkdir(exist_ok=True)
