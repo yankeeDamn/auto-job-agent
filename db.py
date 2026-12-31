@@ -35,7 +35,9 @@ class _PostgresConnection:
         return self._connection.execute(self._sql(query), params)
 
     def executemany(self, query: str, rows: Any):
-        return self._connection.executemany(self._sql(query), rows)
+        cursor = self._connection.cursor()
+        cursor.executemany(self._sql(query), rows)
+        return cursor
 
     def commit(self) -> None:
         self._connection.commit()
@@ -139,6 +141,11 @@ def init_db(db_path: str | Path = DB_PATH) -> None:
 def get_conn(db_path: str | Path = DB_PATH):
     """Return a configured connection; PostgreSQL is used for hosted default storage."""
     return _open(db_path)
+
+
+def storage_backend() -> str:
+    """Describe the configured storage without exposing connection details."""
+    return "PostgreSQL (persistent database)" if _database_url() else "SQLite (local filesystem)"
 
 
 def save_jobs(jobs: list[dict[str, Any]], db_path: str | Path = DB_PATH) -> int:
