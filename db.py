@@ -176,7 +176,10 @@ def record_application(
         if normalized_status == "EMAILED":
             cursor = connection.execute(
                 """
-                UPDATE jobs SET status = ?, recruiter_email = ?,
+                UPDATE jobs SET
+                    status = CASE WHEN status IN ('INTERVIEW', 'OFFER', 'REJECTED')
+                        THEN status ELSE ? END,
+                    recruiter_email = ?,
                     recruiter_email_subject = ?, recruiter_email_body = ?
                 WHERE id = ?
                 """,
@@ -189,6 +192,18 @@ def record_application(
             )
         if cursor.rowcount != 1:
             raise RuntimeError("Could not record application activity.")
+
+
+def add_activity(
+    job_id: int, status: str, notes: str = "", db_path: str | Path = DB_PATH
+) -> None:
+    """Log something that happened without changing the job's status."""
+    initialize_db(db_path)
+    with _connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO applications (job_id, status, notes) VALUES (?, ?, ?)",
+            (job_id, status.strip().upper(), notes),
+        )
 
 
 def list_applications(db_path: str | Path = DB_PATH) -> list[dict[str, Any]]:

@@ -1,0 +1,55 @@
+name: Daily job report
+
+on:
+  schedule:
+    - cron: "30 2 * * *"   # 8:00 AM India time; GitHub may start it late
+  workflow_dispatch:        # the "Run workflow" button
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-job-report
+
+jobs:
+  report:
+    # The log and saved job list are personal, so scheduled runs skip public repositories.
+    if: github.event.repository.private || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Require a private repository
+        if: ${{ !github.event.repository.private }}
+        run: |
+          echo "::error::Make this repository private first. See CLOUD_SETUP.md."
+          exit 1
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Restore the job list from the last run
+        uses: actions/cache/restore@v4
+        with:
+          path: jobs.db
+          key: jobs-db-${{ github.run_id }}
+          restore-keys: jobs-db-
+      - name: Write profile.json
+        env:
+          PROFILE_JSON: ${{ secrets.PROFILE_JSON }}
+        run: |
+          python -c "import json, os; json.dump(json.loads(os.environ['PROFILE_JSON']), open('profile.json', 'w', encoding='utf-8'))"
+      - name: Find jobs, build resumes, email the report
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          COUNTRY_INDEED: India
+        run: python daily_pipeline.py
+      - name: Save the job list
+        if: always() && hashFiles('jobs.db') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: jobs.db
+          key: jobs-db-${{ github.run_id }}

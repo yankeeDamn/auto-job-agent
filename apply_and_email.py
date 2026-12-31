@@ -114,6 +114,8 @@ def send_recruiter_email(
     subject: str,
     body: str,
     resume_path: str | Path = Path(__file__).with_name("resume.docx"),
+    html_body: str = "",
+    extra_attachments: tuple[str | Path, ...] = (),
 ) -> None:
     """Send an explicitly requested Gmail message with the specified resume."""
     gmail_address = os.getenv("GMAIL_ADDRESS", "").strip()
@@ -128,20 +130,22 @@ def send_recruiter_email(
     resume = Path(resume_path)
     if not resume.is_file():
         raise FileNotFoundError(f"Resume file not found: {resume}")
-    mime_type, _ = mimetypes.guess_type(resume.name)
-    maintype, subtype = (mime_type or "application/octet-stream").split("/", 1)
-
     message = EmailMessage()
     message["From"] = gmail_address
     message["To"] = to_email.strip()
     message["Subject"] = subject.strip()
     message.set_content(body)
-    message.add_attachment(
-        resume.read_bytes(),
-        maintype=maintype,
-        subtype=subtype,
-        filename=resume.name,
-    )
+    if html_body:
+        message.add_alternative(html_body, subtype="html")
+    for attachment in (resume, *map(Path, extra_attachments)):
+        mime_type, _ = mimetypes.guess_type(attachment.name)
+        maintype, subtype = (mime_type or "application/octet-stream").split("/", 1)
+        message.add_attachment(
+            attachment.read_bytes(),
+            maintype=maintype,
+            subtype=subtype,
+            filename=attachment.name,
+        )
 
     with smtplib.SMTP_SSL(
         "smtp.gmail.com", 465, timeout=30, context=ssl.create_default_context()

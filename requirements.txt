@@ -1,0 +1,11 @@
+# Dashboard and daily pipeline. Auto-fill uses requirements-autofill.txt instead.
+ddgs==9.16.1
+fpdf2==2.9.0
+google-genai==3.12.0
+langchain-google-genai==4.6.1
+markdown-it-py
+pandas
+pydantic
+python-dotenv
+python-jobspy==1.5.0
+streamlit==1.69.0
