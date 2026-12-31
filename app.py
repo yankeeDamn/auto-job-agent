@@ -963,7 +963,7 @@ with review_tab:
                 else:
                     st.caption("No tailored resume yet for this job. Generate one to create both PDF and editable DOCX.")
                 if st.button(
-                    "Regenerate resume PDF" if pdf_path.is_file() else "Generate resume PDF",
+                    "Regenerate PDF + DOCX" if pdf_path.is_file() else "Generate PDF + DOCX",
                     key=f"resume_{job_id}",
                     width="stretch",
                 ):
