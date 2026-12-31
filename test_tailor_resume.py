@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import tailor_resume
 
@@ -26,10 +26,9 @@ class ResumeGenerationTests(unittest.TestCase):
             "education": "B.Tech in Information Technology",
             "certifications": ["Nexthink DEX"],
         }
-        with tempfile.TemporaryDirectory() as folder, (
-            patch.object(tailor_resume, "ROOT", Path(folder)),
-            patch.object(tailor_resume, "PROFILE", profile),
-        ):
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.object(tailor_resume, "ROOT", Path(folder)), \
+             patch.object(tailor_resume, "PROFILE", profile):
             pdf_path = Path(tailor_resume.generate_tailored_resume(
                 42, "Modern Workplace Engineer", "Example Corp",
                 "Nexthink, Intune and PowerShell endpoint engineering",
