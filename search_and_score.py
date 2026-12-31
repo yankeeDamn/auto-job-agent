@@ -277,10 +277,10 @@ def run_discovery(
         "Germany", "Canada", "Japan", "Netherlands", "Ireland",
         "France", "Sweden", "Denmark", "Spain", "Poland", "United Kingdom",
     ]
-    if os.getenv("JOB_SEARCH_LOCATIONS", "").strip():
+    configured_locations = get_setting("JOB_SEARCH_LOCATIONS")
+    if configured_locations:
         international_locations = [
-            item.strip() for item in os.getenv("JOB_SEARCH_LOCATIONS", "").split(",")
-            if item.strip()
+            item.strip() for item in configured_locations.split(",") if item.strip()
         ]
     if international:
         locations = locations or international_locations
@@ -306,7 +306,7 @@ def run_discovery(
         per_search = 6
 
     successful_searches = 0
-    max_evaluations = max(1, int(os.getenv("MAX_JOB_EVALUATIONS_PER_RUN", "24")))
+    max_evaluations = max(1, int(get_setting("MAX_JOB_EVALUATIONS_PER_RUN", "24")))
     for location in locations:
         for query in search_terms:
             try:
