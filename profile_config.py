@@ -6,6 +6,15 @@ from pathlib import Path
 from typing import Any, Mapping
 
 
+def _plain(value: Any) -> Any:
+    """Convert Streamlit's nested secret mappings into plain JSON-compatible values."""
+    if isinstance(value, Mapping):
+        return {str(key): _plain(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_plain(item) for item in value]
+    return value
+
+
 def _as_profile(value: Any) -> dict[str, Any] | None:
     if isinstance(value, str):
         try:
@@ -13,7 +22,7 @@ def _as_profile(value: Any) -> dict[str, Any] | None:
         except json.JSONDecodeError as exc:
             raise ValueError("Candidate profile configuration must be valid JSON.") from exc
     if isinstance(value, Mapping):
-        profile = dict(value)
+        profile = _plain(value)
         if profile:
             return profile
     return None
