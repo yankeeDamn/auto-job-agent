@@ -96,6 +96,18 @@ st.markdown(
 }
 .job-title {font-size: 1.35rem; font-weight: 700; margin-bottom: 2px;}
 .job-meta {opacity: .7; margin-bottom: 10px;}
+@media (max-width: 700px) {
+  .block-container {padding: 1rem .7rem 5rem; max-width: 100%;}
+  [data-testid="stSidebar"] {display: none;}
+  h1 {font-size: 1.75rem !important;}
+  h2 {font-size: 1.35rem !important;}
+  [data-testid="stMetric"] {padding: 10px 12px;}
+  [data-testid="stMetricLabel"] {font-size: .72rem;}
+  [data-testid="stMetricValue"] {font-size: 1.35rem;}
+  .job-title {font-size: 1.1rem;}
+  .stTabs [role="tab"] {font-size: .76rem; padding: .5rem .35rem;}
+  .stButton button, .stLinkButton a, .stDownloadButton button {min-height: 2.8rem;}
+}
 </style>
 """,
     unsafe_allow_html=True,
@@ -251,7 +263,7 @@ def find_and_prepare(min_score: int, limit: int, locations: list[str] | None = N
     problems = []
     try:
         pace_gemini()
-        found = run_discovery(min_score=min_score, locations=locations, search_tracks=search_tracks)
+        found = run_discovery(min_score=min_score, locations=locations, search_tracks=search_tracks, remote_only=st.session_state.get("remote_only", True))
     except Exception as exc:
         found, problems = 0, [f"Search failed: {exc}"]
     best = [
@@ -631,6 +643,7 @@ with st.sidebar:
             default=SEARCH_TRACKS[:3],
             help="AI / IT Automation is an additional track; choose it when you want those roles included.",
         )
+        remote_only = st.checkbox("Remote / work-from-home first", value=True, key="remote_only")
         if st.button(
             "Search new jobs with Gemini",
             type="primary",
@@ -641,7 +654,7 @@ with st.sidebar:
             try:
                 with st.spinner("Searching and evaluating jobs..."):
                     pace_gemini()
-                    count = run_discovery(min_score=min_score, locations=selected_locations, search_tracks=selected_tracks)
+                    count = run_discovery(min_score=min_score, locations=selected_locations, search_tracks=selected_tracks, remote_only=remote_only)
             except Exception as exc:
                 st.error(f"Discovery failed: {exc}")
             else:
@@ -743,6 +756,13 @@ today_tab, pipeline_tab, review_tab, tracker_tab, reports_tab, profile_tab = st.
 # ---------------------------------------------------------------- Tab 1
 with today_tab:
     st.markdown("Search for matching roles, review each listing, and prepare your resume. Apply directly on the employer site; auto-fill never submits an application.")
+    with st.container(border=True):
+        st.subheader("Find your next remote-friendly role")
+        mobile_left, mobile_right = st.columns(2)
+        mobile_left.multiselect("Markets", INTERNATIONAL_LOCATIONS, default=INTERNATIONAL_LOCATIONS, key="mobile_locations")
+        mobile_right.multiselect("Focus", SEARCH_TRACKS, default=SEARCH_TRACKS[:3], key="mobile_tracks")
+        st.checkbox("Prioritize work-from-home / remote roles", value=True, key="mobile_remote")
+        st.caption("Search is tuned for Indian IT professionals targeting Germany, Canada, Japan and Europe. Verify work authorization, language and sponsorship in the listing.")
     if profile and not profile.get("experience"):
         st.warning(
             "Your profile has no work history, so new resumes will not list your past "
@@ -762,7 +782,8 @@ with today_tab:
     ):
         try:
             with st.spinner("Searching, scoring and writing resumes. This takes several minutes..."):
-                message = find_and_prepare(min_score, int(limit), selected_locations, selected_tracks)
+                st.session_state["remote_only"] = st.session_state.get("mobile_remote", True)
+                message = find_and_prepare(min_score, int(limit), st.session_state.get("mobile_locations") or selected_locations, st.session_state.get("mobile_tracks") or selected_tracks)
         except Exception as exc:
             st.error(f"Could not finish: {exc}")
         else:
@@ -1268,3 +1289,4 @@ with profile_tab:
 
         with st.expander("All profile data (read only)"):
             st.json(profile)
+

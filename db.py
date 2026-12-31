@@ -247,3 +247,4 @@ def list_applications(db_path: str | Path = DB_PATH) -> list[dict[str, Any]]:
                JOIN jobs AS j ON j.id = a.job_id ORDER BY a.created_at DESC, a.id DESC"""
         ).fetchall()
     return [dict(row) for row in rows]
+
