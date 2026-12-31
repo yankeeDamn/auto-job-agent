@@ -126,6 +126,13 @@ def score_job(job: dict[str, Any], profile: dict[str, Any]) -> int:
     target_locations = [str(value).casefold() for value in target_locations if str(value).strip()]
     countries = preferences.get("countries", [])
     target_locations.extend(str(value).casefold() for value in countries if str(value).strip())
+    if any("europe" in value for value in target_locations):
+        target_locations.extend([
+            "germany", "netherlands", "ireland", "france", "sweden",
+            "denmark", "spain", "poland", "united kingdom", "belgium",
+            "austria", "switzerland", "finland", "portugal", "italy",
+            "norway", "czechia", "luxembourg",
+        ])
     location_score = 10 if not target_locations or any(value in location for value in target_locations) else 0
     if preferences.get("remote_willing") and ("remote" in location or "remote" in description):
         location_score = 10
@@ -243,6 +250,10 @@ def run_discovery(
     """Find new roles, evaluate them with Gemini, and save qualifying results."""
     if not 0 <= min_score <= 100:
         raise ValueError("min_score must be between 0 and 100.")
+    if locations is not None and not locations:
+        raise ValueError("Select at least one country or market.")
+    if search_tracks is not None and not search_tracks:
+        raise ValueError("Select at least one career track.")
     api_key = get_setting("GEMINI_API_KEY")
     if not api_key:
         raise ValueError("Set GEMINI_API_KEY in .env before running discovery.")
