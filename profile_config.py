@@ -28,7 +28,7 @@ def load_profile(profile_path: str | Path | None = None) -> dict[str, Any]:
         profile = _as_profile(secret_profile)
         if profile:
             return profile
-    except (ImportError, FileNotFoundError, RuntimeError):
+    except Exception:
         pass
 
     environment_profile = os.getenv("CANDIDATE_PROFILE_JSON", "").strip()
@@ -57,5 +57,17 @@ def profile_is_secret_backed() -> bool:
     try:
         import streamlit as st
         return bool(_as_profile(st.secrets.get("candidate_profile")))
-    except (ImportError, FileNotFoundError, RuntimeError, ValueError):
+    except Exception:
         return False
+
+def get_setting(name: str, default: str = "") -> str:
+    """Read a credential from environment variables or Streamlit Secrets."""
+    value = os.getenv(name, "").strip()
+    if value:
+        return value
+    try:
+        import streamlit as st
+        value = st.secrets.get(name, default)
+        return str(value).strip() if value is not None else default
+    except Exception:
+        return default
