@@ -116,16 +116,19 @@ def _sections(data: dict[str, Any]) -> list[tuple[str, list[str]]]:
 
 def _write_pdf(data: dict[str, Any], path: Path) -> None:
     pdf = FPDF()
+    pdf.set_margins(16, 14, 16)
     pdf.set_auto_page_break(auto=True, margin=14)
     pdf.add_page()
-    pdf.set_margins(16, 14, 16)
     pdf.set_font("Helvetica", "B", 17)
+    pdf.set_x(pdf.l_margin)
     pdf.multi_cell(0, 8, _safe(data["name"]))
     pdf.set_font("Helvetica", "", 9)
     contact = " | ".join(data["contact"])
     if contact:
+        pdf.set_x(pdf.l_margin)
         pdf.multi_cell(0, 5, _safe(contact))
     if data["links"]:
+        pdf.set_x(pdf.l_margin)
         pdf.multi_cell(0, 5, _safe(" | ".join(f"{label}: {url}" for label, url in data["links"])))
     pdf.ln(2)
     for heading, lines in _sections(data):
