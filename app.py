@@ -263,12 +263,12 @@ def age_in_days(timestamp: str | None) -> int | None:
     return (datetime.now().date() - moment.astimezone().date()).days
 
 
-def find_and_prepare(min_score: int, limit: int, locations: list[str] | None = None, search_tracks: list[str] | None = None) -> str:
+def find_and_prepare(min_score: int, limit: int, locations: list[str] | None = None, search_tracks: list[str] | None = None, remote_only: bool = True) -> str:
     """Fetch recent jobs and build resumes for the best new ones."""
     problems = []
     try:
         pace_gemini()
-        found = run_discovery(min_score=min_score, locations=locations, search_tracks=search_tracks, remote_only=st.session_state.get("remote_only", True))
+        found = run_discovery(min_score=min_score, locations=locations, search_tracks=search_tracks, remote_only=remote_only)
     except Exception as exc:
         found, problems = 0, [f"Search failed: {exc}"]
     best = [
@@ -787,8 +787,13 @@ with today_tab:
     ):
         try:
             with st.spinner("Searching, scoring and writing resumes. This takes several minutes..."):
-                st.session_state["remote_only"] = st.session_state.get("mobile_remote", True)
-                message = find_and_prepare(min_score, int(limit), st.session_state.get("mobile_locations") or selected_locations, st.session_state.get("mobile_tracks") or selected_tracks)
+                message = find_and_prepare(
+                    min_score,
+                    int(limit),
+                    st.session_state.get("mobile_locations") or selected_locations,
+                    st.session_state.get("mobile_tracks") or selected_tracks,
+                    remote_only=st.session_state.get("mobile_remote", True),
+                )
         except Exception as exc:
             st.error(f"Could not finish: {exc}")
         else:
