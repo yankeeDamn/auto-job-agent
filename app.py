@@ -28,6 +28,7 @@ from apply_and_email import (
 )
 from search_and_score import evaluate_job, run_discovery, search_jobs
 from profile_config import load_profile as load_candidate_profile, profile_is_secret_backed
+from resume_manifest import is_resume_current, write_resume_manifest
 
 
 ROOT = Path(__file__).resolve().parent
@@ -160,14 +161,18 @@ def create_resume(job: dict[str, Any]) -> str:
     from daily_pipeline import _load_resume_generator
 
     generate = _load_resume_generator()
-    # tailor_resume reads the profile at import; use the latest saved copy.
-    sys.modules["tailor_resume"].PROFILE = load_profile()
-    return generate(
+    # Use the current hosted profile, then record exactly which profile/job produced
+    # this file so older PDFs cannot silently masquerade as current downloads.
+    current_profile = load_profile()
+    sys.modules["tailor_resume"].PROFILE = current_profile
+    path = generate(
         job["id"],
         job["title"],
         job["company"] or "",
         job.get("description") or job.get("reasoning") or "",
     )
+    write_resume_manifest(path, job, current_profile)
+    return path
 
 
 def score_color(score: int) -> str:
@@ -962,8 +967,9 @@ with review_tab:
                     height=130,
                 )
                 docx_path = resume_docx_file(selected)
-                if pdf_path.is_file():
-                    st.caption(f"Tailored resume ready: {pdf_path.name}")
+                resume_current = pdf_path.is_file() and is_resume_current(pdf_path, selected, profile)
+                if resume_current:
+                    st.caption(f"Current tailored resume ready: {pdf_path.name}")
                     st.download_button(
                         "⬇ Download tailored PDF",
                         data=pdf_path.read_bytes(),
@@ -981,8 +987,13 @@ with review_tab:
                             key=f"download_docx_{job_id}",
                             width="stretch",
                         )
+                elif pdf_path.is_file():
+                    st.warning(
+                        "The saved resume was generated from an older or unverified profile/job version. "
+                        "Downloads are disabled until you regenerate it below."
+                    )
                 else:
-                    st.caption("No tailored resume yet for this job. Generate one to create both PDF and editable DOCX.")
+                    st.caption("No current tailored resume yet. Generate one to create both PDF and editable DOCX.")
                 if st.button(
                     "Regenerate PDF + DOCX" if pdf_path.is_file() else "Generate PDF + DOCX",
                     key=f"resume_{job_id}",
@@ -1011,7 +1022,7 @@ with review_tab:
                     try:
                         with st.spinner("Filling the form. When you have reviewed it, close Chrome..."):
                             # Keep a PDF you may already have reviewed.
-                            path = str(pdf_path) if pdf_path.is_file() else create_resume(selected)
+                            path = str(pdf_path) if pdf_path.is_file() and is_resume_current(pdf_path, selected, profile) else create_resume(selected)
                             st.session_state["autofill_notes"] = launch_autofill(
                                 selected["job_url"], cover_note, path
                             )
